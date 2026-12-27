@@ -2,7 +2,7 @@
 
 Aplicación de escritura a mano para teléfonos y tabletas, con código propio en Rust. Usa un lápiz activo o el dedo, organiza los apuntes por páginas y continúa sin conexión. El APK no solicita permisos de red, cámara, micrófono ni acceso general a los archivos del dispositivo.
 
-**[Descargar el APK de Cuaderno 0.1.0](https://github.com/kevinrandyacevedo74-ui/Cuaderno-rust/releases/download/v0.1.0/Cuaderno-0.1.0.apk)** · [Versiones](https://github.com/kevinrandyacevedo74-ui/Cuaderno-rust/releases) · [Compilación](docs/05-desarrollo.md) · [Pruebas y compatibilidad](docs/06-pruebas.md)
+**[Descargar el APK de Cuaderno 0.1.0](https://github.com/kevinrandyacevedo74-ui/Cuaderno-rust/raw/refs/tags/v0.1.0/releases/v0.1.0/Cuaderno-0.1.0.apk)** · [SHA-256](releases/v0.1.0/Cuaderno-0.1.0.apk.sha256) · [Versiones](https://github.com/kevinrandyacevedo74-ui/Cuaderno-rust/releases) · [Compilación](docs/05-desarrollo.md) · [Pruebas y compatibilidad](docs/06-pruebas.md)
 
 <p align="center">
   <img src="docs/imagenes/biblioteca.png" width="30%" alt="Biblioteca con cuatro cuadernos de ejemplo">
