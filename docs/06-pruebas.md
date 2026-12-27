@@ -36,11 +36,18 @@ Para comprobar la descarga en Linux, coloca el APK y el archivo de suma de la mi
 
 ### Prueba de instalación en Android
 
-Se instaló el APK firmado mediante ADB en un emulador Android 8.0.0 x86-64 con pantalla de 540 × 960 píxeles. Android inició la actividad nativa y mostró la biblioteca vacía. La emulación se ejecutó sin aceleración de CPU. Durante el arranque aparecieron avisos de falta de respuesta del sistema Android. Este entorno permite comprobar el flujo de uso, pero sus tiempos no son representativos de un teléfono o una tableta.
+Se instaló el APK firmado mediante ADB en un emulador Android 8.0.0 x86-64 con pantalla de 540 × 960 píxeles a 240 ppp. Android inició la actividad nativa y mostró la biblioteca vacía. La emulación se ejecutó sin aceleración de CPU. Durante el arranque aparecieron avisos de falta de respuesta del sistema Android. Este entorno permite comprobar el flujo de uso, pero sus tiempos no son representativos de un teléfono o una tableta.
+
+Se creó «Apuntes rápidos» y se introdujeron dos trazos mediante eventos táctiles de ADB. Después de ver «Guardado», se detuvo el proceso con `am force-stop` y se volvió a iniciar la actividad. Al abrir el cuaderno desde la biblioteca, la página A4 conservaba ambos trazos. El historial de deshacer se reinició como estaba previsto.
 
 <p>
   <img src="imagenes/android-inicio.png" width="260" alt="Biblioteca vacía al iniciar el APK en Android 8">
+  <img src="imagenes/android-reapertura.png" width="260" alt="Dos trazos en Apuntes rápidos después de detener y reabrir la aplicación">
 </p>
+
+Al girar la ventana del emulador a 960 × 540, el editor distribuyó las herramientas en una sola fila y mantuvo los trazos y la orientación vertical del papel.
+
+![Editor del APK después de girar la pantalla](imagenes/android-horizontal.png)
 
 ## Dispositivos prioritarios
 
