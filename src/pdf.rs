@@ -117,14 +117,15 @@ impl<W: Write> Stream<W> {
     }
 }
 fn paper(out: &mut impl Write, paper: Paper) -> io::Result<()> {
-    if paper.pattern == 0 {
-        return Ok(());
+    let area=paper.area();
+    if paper.margins!=[0;4]{
+        writeln!(out,"q 0.88 0.65 0.61 RG 0.22 w {} {} {} {} re S Q",area.left(),area.top(),area.width(),area.height())?;
     }
-    let size = paper.dims();
-    let step = if paper.pattern == 1 { 8 } else { 5 };
+    if paper.pattern==0{return Ok(());}
+    let step=paper.step();
     writeln!(out, "q 0.808 0.867 0.902 RG 0.624 0.710 0.757 rg 0.22 w")?;
-    let cols = (step..size.x.ceil() as usize).step_by(step);
-    for y in (step..size.y.ceil() as usize).step_by(step) {
+    let cols = (area.left() as usize+step..area.right().ceil() as usize).step_by(step);
+    for y in (area.top() as usize+step..area.bottom().ceil() as usize).step_by(step) {
         if paper.pattern == 3 {
             for x in cols.clone() {
                 writeln!(
@@ -135,22 +136,18 @@ fn paper(out: &mut impl Write, paper: Paper) -> io::Result<()> {
                 )?;
             }
         } else {
-            writeln!(out, "0 {y} m {} {y} l S", size.x)?;
+            writeln!(out, "{} {y} m {} {y} l S", area.left(),area.right())?;
         }
     }
     if paper.pattern == 2 {
         for x in cols {
-            writeln!(out, "{x} 0 m {x} {} l S", size.y)?;
+            writeln!(out, "{x} {} m {x} {} l S", area.top(),area.bottom())?;
         }
     }
     writeln!(out, "Q")
 }
 fn stroke(out: &mut impl Write, s: &Ink) -> io::Result<()> {
-    let color = if s.marker {
-        ui::MARKERS[s.color]
-    } else {
-        ui::PENS[s.color]
-    };
+    let color=ui::ink_color(s.marker,s.color);
     writeln!(
         out,
         "q {:.5} {:.5} {:.5} RG 1 j 1 J",

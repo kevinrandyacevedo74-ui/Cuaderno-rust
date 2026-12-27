@@ -9,18 +9,18 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     thread,
 };
-const MAGIC: &[u8] = b"CUADERNO\x01";
+const MAGIC: &[u8; 9] = b"CUADERNO\x02";
 fn read(path: &Path) -> io::Result<Library> {
     let mut input = BufReader::new(File::open(path)?);
     let mut header = [0; 9];
     input.read_exact(&mut header)?;
-    if header != MAGIC {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let lib: Library = bincode::options()
-        .with_limit(512 << 20)
-        .deserialize_from(&mut input)
-        .map_err(io::Error::other)?;
+    let options = bincode::options().with_limit(512 << 20);
+    let lib: Library = match &header {
+        b"CUADERNO\x01" => options.deserialize_from::<_, legacy::Archive>(&mut input)
+            .map_err(io::Error::other)?.upgrade(),
+        MAGIC => options.deserialize_from(&mut input).map_err(io::Error::other)?,
+        _ => return Err(io::ErrorKind::InvalidData.into()),
+    };
     if !lib.valid() {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -142,5 +142,51 @@ mod tests {
         assert!(recovered);
         assert_eq!(prev.book().name, "Álgebra");
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+// Preserve the exact field order of the original wire format.
+mod legacy {
+    use crate::model::*;
+    use serde::Deserialize;
+    use std::sync::Arc;
+
+    #[derive(Deserialize)]
+    pub(super) struct Archive {
+        books: Vec<OldBook>,
+        current: usize,
+        pen_only: bool,
+    }
+    #[derive(Deserialize)]
+    struct OldBook {
+        name: String,
+        pages: Vec<OldPage>,
+        index: usize,
+        cover: usize,
+    }
+    #[derive(Deserialize)]
+    struct OldPage {
+        paper: (usize,usize,bool),
+        strokes: Vec<Arc<Ink>>,
+    }
+
+    impl Archive {
+        pub(super) fn upgrade(self) -> Library {
+            Library {
+                current: self.current,
+                pen_only: self.pen_only,
+                books: self.books.into_iter().map(|b| Book {
+                    name:b.name, index:b.index, cover:b.cover, folder:0,
+                    pages:b.pages.into_iter().map(|p| Arc::new(Page {
+                        paper: Paper {
+                            size:p.paper.0, pattern:p.paper.1, wide:p.paper.2,
+                            ..Default::default()
+                        },
+                        strokes:p.strokes,
+                    })).collect(),
+                }).collect(),
+                ..Default::default()
+            }
+        }
     }
 }

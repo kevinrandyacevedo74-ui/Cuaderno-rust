@@ -11,6 +11,10 @@ pub struct Contact {
 pub enum Gesture {
     Tap(i32, Pos2, f32, Option<Act>),
     Draw(i32, Ink),
+    Slide(i32,Control,Rect),
+    Pan(i32,View,Pos2),
+    Partial(i32,Pos2,Vec<Arc<Ink>>,bool),
+    Scale(i32,Pos2,f32),
     Erase(i32, Pos2, BTreeSet<usize>),
     Loop(i32, Vec<Pos2>),
     Move(i32, Pos2, Vec2),
@@ -20,6 +24,7 @@ impl Gesture {
     fn owner(&self) -> Option<i32> {
         match self {
             Self::Tap(i, ..)
+            | Self::Slide(i,..)|Self::Pan(i,..)|Self::Partial(i,..)|Self::Scale(i,..)
             | Self::Draw(i, ..)
             | Self::Erase(i, ..)
             | Self::Loop(i, ..)
@@ -41,7 +46,8 @@ impl App {
         self.abort();
     }
     fn abort(&mut self) {
-        if let Some(Gesture::Pinch(view, ..)) = self.gesture.take() {
+        self.turn=0;
+        if let Some(Gesture::Pinch(view, ..)|Gesture::Pan(_,view,_)) = self.gesture.take() {
             self.view = view;
         }
     }
@@ -66,7 +72,7 @@ impl App {
             && matches!(
                 self.gesture,
                 Some(
-                    Gesture::Draw(..)
+                    Gesture::Draw(..)|Gesture::Partial(..)|Gesture::Pan(..)|Gesture::Scale(..)
                         | Gesture::Loop(..)
                         | Gesture::Move(..)
                         | Gesture::Erase(..)
@@ -102,6 +108,7 @@ impl App {
                     .frame
                     .is_some_and(|f| self.contacts.values().all(|t| f.canvas.contains(t.p)))
             {
+                self.turn=0;
                 let (center, d) = self.pair();
                 self.gesture = Some(Gesture::Pinch(self.view, center, d));
             } else {
@@ -110,6 +117,12 @@ impl App {
             return;
         }
         let action = self.action_at(c.p);
+        if let Some(Act::Slide(field))=action
+            && let Some(&(r,_))=self.hits.iter().find(|(_,a)|*a==Act::Slide(field)){
+            self.gesture=Some(Gesture::Slide(id,field,r));
+            self.motion(id,c);
+            return;
+        }
         let Some(f) = self
             .frame
             .filter(|f| action.is_none() && f.canvas.contains(c.p))
@@ -117,7 +130,17 @@ impl App {
             self.gesture = Some(Gesture::Tap(id, c.p, self.scroll, action));
             return;
         };
-        if (!c.stylus && self.lib.pen_only) || !f.sheet.contains(c.p) {
+        if !c.stylus && self.lib.pen_only {
+            self.turn=0;
+            self.gesture=Some(Gesture::Pan(id,self.view,c.p));
+            return;
+        }
+        if !c.rubber && self.tool==Tool::Lasso && let Some(r)=self.selection_bounds() &&
+            f.screen(r.max).distance(c.p)<16. && r.size().length()*f.scale>7. {
+            self.gesture=Some(Gesture::Scale(id,f.page(c.p),1.));
+            return;
+        }
+        if !f.sheet.contains(c.p) {
             return;
         }
         let p = f.page(c.p);
@@ -125,7 +148,7 @@ impl App {
         self.gesture = Some(match tool {
             Tool::Pen | Tool::Marker => {
                 let k = self.style_index();
-                let width = [[0.45, 0.85, 1.55, 2.5], [2.8, 5., 7., 10.]][k][self.widths[k]];
+                let width=self.widths[k];
                 Gesture::Draw(
                     id,
                     Ink {
@@ -140,6 +163,7 @@ impl App {
                     },
                 )
             }
+            Tool::Eraser if self.partial => Gesture::Partial(id,p,self.lib.page().strokes.clone(),false),
             Tool::Eraser => Gesture::Erase(id, p, BTreeSet::new()),
             Tool::Lasso => {
                 if self
@@ -175,11 +199,20 @@ impl App {
                         - f.canvas.center()
                         - (anchor - f.canvas.center() - start.pan) * (zoom / start.zoom),
                 };
-                self.update_frame();
+                self.navigate((zoom/start.zoom-1.).abs()<0.08);
             }
             return;
         }
         if self.gesture.as_ref().and_then(Gesture::owner) != Some(id) {
+            return;
+        }
+        if let Some(Gesture::Slide(_,field,r))=self.gesture {
+            self.slide(field,(c.p.x-r.left()-10.)/(r.width()-20.).max(1.));
+            return;
+        }
+        if let Some(Gesture::Pan(_,view,anchor))=self.gesture {
+            self.view.pan=view.pan+(c.p-anchor);
+            self.navigate(true);
             return;
         }
         if let Some(Gesture::Tap(_, start, origin, ref mut act)) = self.gesture {
@@ -225,6 +258,18 @@ impl App {
                     ink.points.push(next);
                 }
             }
+            Some(Gesture::Partial(_,last,strokes,changed))=>{
+                *changed|=geometry::erase(strokes,*last,p,9./f.scale);
+                *last=p;
+            }
+            Some(Gesture::Scale(_,start,scale))=>{
+                if let Some(r)=bounds {
+                    let size=r.size();
+                    let limit=self.lib.page().paper.dims()-r.min.to_vec2();
+                    let max=(limit.x/size.x.max(0.001)).min(limit.y/size.y.max(0.001)).max(1.);
+                    *scale=(1.+(p-*start).dot(size)/size.length_sq().max(0.001)).clamp(0.1,max);
+                }
+            }
             Some(Gesture::Erase(_, last, hidden)) => {
                 for (i, s) in self.lib.page().strokes.iter().enumerate() {
                     if !hidden.contains(&i) && s.intersects(*last, p, 9. / f.scale) {
@@ -245,6 +290,21 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+    fn navigate(&mut self,allow:bool) {
+        let target=self.view.pan;
+        self.update_frame();
+        let overflow=target.y-self.view.pan.y;
+        self.turn=if !allow {0} else if overflow < -52. {1} else if overflow>52. {-1} else {0};
+    }
+    fn finish_pan(&mut self) {
+        let i=self.lib.book().index;
+        match std::mem::take(&mut self.turn){
+            1 if i+1<self.lib.book().pages.len()=>self.go(i+1),
+            1 if !self.lib.page().strokes.is_empty()=>self.apply(Act::Add),
+            -1 if i>0=>self.go(i-1),
+            _=>{}
         }
     }
     pub fn selection_bounds(&self) -> Option<Rect> {
@@ -269,6 +329,7 @@ impl App {
                 self.abort();
             } else {
                 self.gesture = None;
+                self.finish_pan();
             }
             return;
         }
@@ -281,9 +342,29 @@ impl App {
         }
         match self.gesture.take().unwrap() {
             Gesture::Tap(_, _, _, Some(a)) if self.action_at(c.p) == Some(a) => self.apply(a),
-            Gesture::Draw(_, ink) => {
+            Gesture::Pan(..)=>self.finish_pan(),
+            Gesture::Draw(_, mut ink) => {
+                let paper=self.lib.page().paper;
+                if self.shapes {geometry::recognize(&mut ink,paper.dims());}
+                let last=self.lib.book().index+1==self.lib.book().pages.len();
+                let at_end=last && ink.points.iter().any(|p|p.y>=paper.area().bottom()-5.);
                 self.change();
                 self.lib.edit_page().strokes.push(Arc::new(ink));
+                if at_end {self.lib.edit_book().pages.push(Page::new(paper));}
+            }
+            Gesture::Partial(_,_,strokes,true)=>{
+                self.selected.clear();
+                self.change();
+                self.lib.edit_page().strokes=strokes;
+            }
+            Gesture::Scale(_,_,scale) if scale!=1.=>{
+                if let Some(bounds)=self.selection_bounds() {
+                    self.change();
+                    let page=self.lib.edit_page();
+                    for &i in &self.selected {
+                        page.strokes[i]=Arc::new(geometry::transform(&page.strokes[i],bounds.min,scale,Vec2::ZERO));
+                    }
+                }
             }
             Gesture::Erase(_, _, hidden) if !hidden.is_empty() => {
                 self.selected.clear();
@@ -292,6 +373,11 @@ impl App {
                 for i in hidden.into_iter().rev() {
                     page.strokes.remove(i);
                 }
+            }
+            Gesture::Loop(_,ref path) if path.len()<3=>{
+                let p=path[0];
+                let radius=8./self.frame.unwrap().scale;
+                self.selected=self.lib.page().strokes.iter().rposition(|s|s.intersects(p,p,radius)).into_iter().collect();
             }
             Gesture::Loop(_, path) => {
                 self.selected = self
@@ -331,7 +417,7 @@ impl App {
         }
         let scale = fit * self.view.zoom;
         let extent = size * scale;
-        let limit = ((extent - canvas.size()) * 0.5 + vec2(14., 14.)).max(Vec2::ZERO);
+        let limit = ((extent - canvas.size()) * 0.5 + vec2(14., 14.)).max(extent.min(canvas.size())*0.18);
         self.view.pan = self.view.pan.clamp(-limit, limit);
         self.frame = Some(Frame {
             canvas,

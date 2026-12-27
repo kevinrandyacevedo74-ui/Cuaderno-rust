@@ -3,6 +3,7 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod geometry;
 mod input;
 mod model;
 mod pdf;
@@ -36,10 +37,39 @@ enum Screen {
     Style,
     Settings,
     Export,
+    FolderName,
+    MoveBook,
+    Colors,
+    Erasers,
+}
+
+#[derive(Clone,Copy,Debug,PartialEq)]
+enum Control { Width, Channel(usize), Margin(usize), Spacing }
+impl Control {
+    fn range(self,marker:bool)->(f32,f32){
+        match self {
+            Self::Width if marker => (1.,16.),
+            Self::Width => (0.1,5.),
+            Self::Channel(_) => (0.,255.),
+            Self::Margin(_) => (0.,40.),
+            Self::Spacing => (3.,18.),
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
     Open(usize),
+    Folder(usize),
+    NewFolder,
+    MoveBook(usize),
+    Place,
+    Colors,
+    Custom,
+    Slide(Control),
+    Shapes,
+    Partial(bool),
+    Copy,
+    Paste,
     New,
     Quick,
     Close,
@@ -127,7 +157,15 @@ struct App {
     screen: Screen,
     tool: Tool,
     colors: [usize; 2],
-    widths: [usize; 2],
+    widths: [f32; 2],
+    folder: usize,
+    destination: usize,
+    moving: usize,
+    rgb: [u8;3],
+    partial: bool,
+    shapes: bool,
+    clipboard: Vec<Arc<Ink>>,
+    turn: i8,
     paper: Paper,
     title: String,
     cover: usize,
@@ -155,7 +193,7 @@ impl App {
         Self {
             lib,
             colors: [0, 1],
-            widths: [1, 1],
+            widths: [0.85, 5.],
             ..Default::default()
         }
     }
@@ -187,6 +225,7 @@ impl App {
     }
     fn open(&mut self, i: usize) {
         self.lib.current = i;
+        self.folder=self.lib.book().folder;
         self.undo.clear();
         self.redo.clear();
         self.reset_view();
@@ -205,9 +244,16 @@ impl App {
     fn back(&mut self) -> bool {
         self.cancel();
         match self.screen {
+            Screen::Library if self.folder>0=>{
+                self.folder=self.lib.folders[self.folder-1].parent;
+                self.show(Screen::Library);
+            }
             Screen::Library => return false,
+            Screen::MoveBook|Screen::FolderName=>self.show(Screen::Library),
+            Screen::Colors=>self.show(Screen::Style),
             Screen::Editor if !self.selected.is_empty() => self.selected.clear(),
-            Screen::Editor | Screen::New => self.show(Screen::Library),
+            Screen::Editor => self.apply(Act::Home),
+            Screen::New => self.show(Screen::Library),
             Screen::Transfer | Screen::Delete => self.show(Screen::Pages),
             _ => self.editor(),
         }
@@ -216,7 +262,61 @@ impl App {
     fn apply(&mut self, act: Act) {
         use Act::*;
         match act {
-            Home => self.show(Screen::Library),
+            Home => {
+                self.folder=self.lib.book().folder;
+                self.show(Screen::Library)
+            }
+            NewFolder=>{
+                self.keyboard=true;
+                self.uppercase=true;
+                self.title.clear();
+                self.show(Screen::FolderName);
+            }
+            Folder(i)=>{
+                if self.screen==Screen::MoveBook {self.destination=i;} else {self.folder=i;}
+                self.scroll=0.;
+                self.hits.clear();
+            }
+            MoveBook(i)=>{
+                self.moving=i;
+                self.destination=self.folder;
+                self.show(Screen::MoveBook);
+            }
+            Place=>{
+                self.lib.books[self.moving].folder=self.destination;
+                self.folder=self.destination;
+                self.dirty();
+                self.show(Screen::Library);
+            }
+            Slide(_)=>{},
+            Shapes=>{
+                self.shapes=!self.shapes;
+                self.tool=self::Tool::Pen;
+                self.selected.clear();
+            }
+            Partial(v)=>{self.partial=v;self.editor();}
+            Colors=>{
+                let col=ui::ink_color(self.tool==self::Tool::Marker,self.colors[self.style_index()]);
+                self.rgb=[col.r(),col.g(),col.b()];
+                self.show(Screen::Colors);
+            }
+            Custom=>{
+                let [r,g,b]=self.rgb;
+                let code=RGB|((r as usize)<<16)|((g as usize)<<8)|b as usize;
+                self.lib.swatches.retain(|&c|c!=code);
+                self.lib.swatches.insert(0,code);
+                self.lib.swatches.truncate(6);
+                self.dirty();
+                self.apply(Color(code));
+            }
+            Copy=>{
+                self.clipboard=self.selected.iter().map(|&i|self.lib.page().strokes[i].clone()).collect();
+                self.selected.clear();
+            }
+            Paste=>{
+                let content=self.clipboard.clone();
+                self.insert_copy(&content);
+            }
             Close => {
                 self.back();
             }
@@ -238,7 +338,7 @@ impl App {
                     .lib
                     .books
                     .iter()
-                    .position(|b| b.name == "Apuntes rápidos")
+                    .position(|b| b.folder==self.folder && b.name == "Apuntes rápidos")
                 {
                     self.open(i);
                     self.lib.edit_book().index = self.lib.book().pages.len() - 1;
@@ -246,6 +346,7 @@ impl App {
                 } else {
                     self.lib
                         .create("Apuntes rápidos".into(), model::Paper::default(), 1);
+                    self.lib.edit_book().folder=self.folder;
                     self.open(self.lib.current);
                 }
             }
@@ -276,6 +377,12 @@ impl App {
             Create => {
                 let title = self.title.trim().to_string();
                 match self.screen {
+                    Screen::FolderName=>{
+                        let name=if title.is_empty(){format!("Carpeta {}",self.lib.folders.len()+1)}else{title};
+                        self.lib.folders.push(model::Folder{name,parent:self.folder});
+                        self.dirty();
+                        self.show(Screen::Library);
+                    }
                     Screen::New => {
                         let name = if title.is_empty() {
                             format!("Cuaderno {}", self.lib.books.len() + 1)
@@ -283,6 +390,7 @@ impl App {
                             title
                         };
                         self.lib.create(name, self.paper, self.cover);
+                        self.lib.edit_book().folder=self.folder;
                         self.open(self.lib.current);
                     }
                     Screen::Rename => {
@@ -388,15 +496,19 @@ impl App {
                 self.editor();
             }
             Tool(tool) => {
-                if tool == self.tool && matches!(tool, self::Tool::Pen | self::Tool::Marker) {
+                if tool==self.tool && tool==self::Tool::Eraser {
+                    self.show(Screen::Erasers);
+                }
+                if !self.shapes && tool == self.tool && matches!(tool, self::Tool::Pen | self::Tool::Marker) {
                     self.show(Screen::Style);
                 }
+                self.shapes=false;
                 self.tool = tool;
                 self.selected.clear();
             }
             Width(i) => {
                 let k = self.style_index();
-                self.widths[k] = i;
+                self.widths[k] = [[0.45,0.85,1.55,2.5],[2.8,5.,7.,10.]][k][i];
             }
             Color(i) => {
                 let k = self.style_index();
@@ -416,32 +528,49 @@ impl App {
                 };
                 if let Some(mut last) = from.pop() {
                     last.pen_only = self.lib.pen_only;
+                    last.swatches.clone_from(&self.lib.swatches);
                     to.push(std::mem::replace(&mut self.lib, last));
                     self.reset_view();
                     self.dirty();
                 }
             }
             ClearSelection => self.selected.clear(),
-            DeleteSelection | CopySelection => {
+            CopySelection=>{
+                let copy:Vec<_>=self.selected.iter().map(|&i|self.lib.page().strokes[i].clone()).collect();
+                self.insert_copy(&copy);
+            }
+            DeleteSelection=>{
                 self.change();
-                let page = self.lib.edit_page();
-                if act == DeleteSelection {
-                    for &i in self.selected.iter().rev() {
-                        page.strokes.remove(i);
-                    }
-                } else {
-                    for &i in &self.selected {
-                        let mut ink = (*page.strokes[i]).clone();
-                        let max = page.paper.dims();
-                        for p in &mut ink.points {
-                            p.x = (p.x + 3.).min(max.x);
-                            p.y = (p.y + 3.).min(max.y);
-                        }
-                        page.strokes.push(Arc::new(ink));
-                    }
-                }
+                for &i in self.selected.iter().rev(){ self.lib.edit_page().strokes.remove(i); }
                 self.selected.clear();
             }
+        }
+    }
+    fn insert_copy(&mut self,strokes:&[Arc<Ink>]){
+        if strokes.is_empty(){return;}
+        let mut r=Rect::NOTHING;
+        for s in strokes {for p in &s.points{r.extend_with(p.pos());}}
+        let size=self.lib.page().paper.dims();
+        let scale=(size.x/r.width().max(0.01)).min(size.y/r.height().max(0.01)).min(1.);
+        let limit=(size-r.size()*scale).max(Vec2::ZERO);
+        let start=(r.min.to_vec2()+Vec2::splat(3.)).clamp(Vec2::ZERO,limit);
+        self.change();
+        let list=&mut self.lib.edit_page().strokes;
+        let index=list.len();
+        for s in strokes {
+            list.push(Arc::new(geometry::transform(s,r.min,scale,start-r.min.to_vec2())));
+        }
+        self.selected=(index..list.len()).collect();
+    }
+    fn slide(&mut self,field:Control,fraction:f32){
+        let k=self.style_index();
+        let (min,max)=field.range(k==1);
+        let val=min+fraction.clamp(0.,1.)*(max-min);
+        match field{
+            Control::Width=>self.widths[k]=(val*100.).round()/100.,
+            Control::Channel(i)=>self.rgb[i]=val.round() as u8,
+            Control::Margin(i)=>self.paper.margins[i]=val.round() as u8,
+            Control::Spacing=>self.paper.spacing=val.round() as u8
         }
     }
 }

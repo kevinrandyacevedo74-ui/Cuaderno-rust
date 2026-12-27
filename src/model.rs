@@ -7,8 +7,20 @@ pub struct Paper {
     pub size: usize,
     pub pattern: usize,
     pub wide: bool,
+    // Left, top, right and bottom in mm. Spacing 0 uses the template default.
+    pub margins: [u8; 4],
+    pub spacing: u8,
 }
 impl Paper {
+    pub fn step(self) -> usize {
+        match (self.spacing,self.pattern) {
+            (0,1)=>8, (0,_)=>5, (n,_)=>n as usize
+        }
+    }
+    pub fn area(self) -> egui::Rect {
+        let [l,t,r,b]=self.margins.map(f32::from);
+        egui::Rect::from_min_max(pos2(l,t),(self.dims()-vec2(r,b)).to_pos2())
+    }
     pub fn dims(self) -> Vec2 {
         let (w, h) = [(210., 297.), (148., 210.), (215.9, 279.4)][self.size];
         if self.wide { vec2(h, w) } else { vec2(w, h) }
@@ -58,7 +70,7 @@ impl Ink {
             })
     }
 }
-fn distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+pub fn distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_sq().max(1e-9)).clamp(0., 1.);
     p.distance(a + ab * t)
@@ -88,13 +100,27 @@ impl Page {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Book {
+    pub folder: usize,
     pub name: String,
     pub pages: Vec<Arc<Page>>,
     pub index: usize,
     pub cover: usize,
 }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Folder {
+    pub name: String,
+    pub parent: usize,
+}
+pub const RGB: usize = 1 << 24;
+fn valid_color(id: usize) -> bool {
+    id < 12 || (RGB..2*RGB).contains(&id)
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Library {
+    // Root = 0. Children always have a higher ID than their parent.
+    pub folders: Vec<Folder>,
+    pub swatches: Vec<usize>,
     pub books: Vec<Book>,
     pub current: usize,
     pub pen_only: bool,
@@ -117,6 +143,7 @@ impl Library {
     pub fn create(&mut self, name: String, paper: Paper, cover: usize) {
         self.current = self.books.len();
         self.books.push(Book {
+            folder: 0,
             name,
             pages: vec![Page::new(paper)],
             index: 0,
@@ -124,15 +151,19 @@ impl Library {
         });
     }
     pub fn valid(&self) -> bool {
-        (self.books.is_empty() || self.current < self.books.len())
+        self.folders.iter().enumerate().all(|(i,f)| f.parent<=i && !f.name.trim().is_empty())
+            && self.swatches.len()<=6 && self.swatches.iter().all(|&id| valid_color(id))
+            && (self.books.is_empty() || self.current < self.books.len())
             && self.books.iter().all(|b| {
-                b.cover < 6
+                b.folder <= self.folders.len() && b.cover < 6
                     && b.index < b.pages.len()
                     && b.pages.iter().all(|p| {
-                        p.paper.size < 3
+                        p.paper.margins.iter().all(|&m|m<=40)
+                            && (p.paper.spacing==0 || (3..=18).contains(&p.paper.spacing))
+                            && p.paper.size < 3
                             && p.paper.pattern < 4
                             && p.strokes.iter().all(|s| {
-                                s.color < 6
+                                valid_color(s.color)
                                     && s.width > 0.
                                     && s.width.is_finite()
                                     && !s.points.is_empty()

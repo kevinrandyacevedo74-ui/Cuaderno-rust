@@ -1,3 +1,4 @@
+mod controls;
 use super::*;
 use egui::{Align2, Color32 as C, Context, FontId, Painter, Shape, Stroke, StrokeKind, pos2, vec2};
 use egui_phosphor::regular as icon;
@@ -33,6 +34,14 @@ pub(super) const MARKERS: [C; 6] = [
     C::from_rgb(186, 149, 247),
     C::from_rgb(255, 172, 90),
 ];
+pub(super) fn ink_color(marker:bool,id:usize)->C{
+    if id>=RGB {return C::from_rgb((id>>16)as u8,(id>>8)as u8,id as u8);}
+    if id<6 {return if marker {MARKERS[id]}else{PENS[id]};}
+    let extra=if marker {[[240,115,126],[205,234,88],[117,224,226],[248,197,152],[217,205,255],[162,235,117]]}
+        else {[[0,0,0],[96,112,128],[0,144,166],[205,44,137],[139,84,55],[194,145,12]]};
+    let [r,g,b]=extra[id-6];
+    C::from_rgb(r,g,b)
+}
 const SIZES: [&str; 3] = ["A4", "A5", "Carta"];
 const PATTERNS: [&str; 4] = ["Blanco", "Rayado", "Cuadros", "Puntos"];
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -226,7 +235,9 @@ impl App {
         match self.screen {
             Screen::Library => self.library_ui(&mut u),
             Screen::Editor => self.editor_ui(&mut u),
-            Screen::New | Screen::Paper | Screen::Rename => self.form(&mut u),
+            Screen::Colors=>self.picker(&mut u),
+            Screen::MoveBook=>self.move_book_ui(&mut u),
+            Screen::New | Screen::FolderName | Screen::Paper | Screen::Rename => self.form(&mut u),
             Screen::Pages => self.pages(&mut u),
             Screen::Transfer => self.transfer(&mut u),
             _ => self.options(&mut u),
@@ -254,29 +265,30 @@ impl App {
         let (w, h) = (u.w, u.h);
         let width = (w - 36.).min(1010.);
         let x = (w - width) / 2.;
-        let empty = self.lib.books.is_empty();
-        let wide = width >= 570.;
+        let folders:Vec<_>=self.lib.folders.iter().enumerate().filter(|(_,f)|f.parent==self.folder).collect();
+        let books:Vec<_>=self.lib.books.iter().enumerate().filter(|(_,b)|b.folder==self.folder).collect();
+        let empty=books.is_empty() && folders.is_empty();
+        let wide=width>=665.;
         let y = if wide { 88. } else { 84. };
         let cols = ((width + 16.) / 168.).floor().max(2.) as usize;
         let step = (width + 16.) / cols as f32;
         let ch = (step * 1.28).min(236.);
         let start = if wide { 120. } else { 156. };
-        let rows = self.lib.books.len().div_ceil(cols) as f32;
+        let rows = books.len().div_ceil(cols) as f32;
+        let top=if folders.is_empty(){start}else{start+folders.len().div_ceil(cols) as f32*56.+16.};
         self.max_scroll = if empty {
             0.
         } else {
-            (start + rows * (ch + 76.) - h + 10.).max(0.)
+            (top + rows * (ch + 76.) - h + 10.).max(0.)
         };
         let p = u.p.clone();
         fill(&p, rect(x, 20., 37., 37.), 10, GREEN);
-        center(&p, pos2(x + 18.5, 38.5), icon::NOTEBOOK, 24., WHITE);
-        label(
-            &p,
-            pos2(x + 48., 38.),
-            "Mis cuadernos",
-            if w < 350. { 21. } else { 25. },
-            TEXT,
-        );
+        let name=if self.folder==0{"Mis cuadernos"} else {&self.lib.folders[self.folder-1].name};
+        center(&p,pos2(x+18.5,38.5),if self.folder==0{icon::NOTEBOOK}else{icon::ARROW_LEFT},24.,WHITE);
+        if self.folder>0 {u.hit(rect(x-3.,16.,45.,45.),Act::Folder(self.lib.folders[self.folder-1].parent));}
+        let fx=x+width-if wide {376.}else{46.};
+        fit(&p,pos2(x+48.,38.),fx-x-53.,name,if w<350.{21.}else{25.},TEXT);
+        u.icon(rect(fx,14.,46.,48.),Act::NewFolder,icon::FOLDER_PLUS,false);
         let (bx, by, bw) = if wide {
             (x + width - 320., 14., 320.)
         } else {
@@ -341,10 +353,14 @@ impl App {
             );
             return;
         }
-        for (i, b) in self.lib.books.iter().enumerate() {
+        for (n,(i,f)) in folders.into_iter().enumerate(){
+            let r=rect(x+(n%cols)as f32*step,start+(n/cols)as f32*56.-self.scroll,step-16.,54.);
+            if p.clip_rect().intersects(r){u.folder_row(r,i+1,&f.name);}
+        }
+        for (n,(i,b)) in books.into_iter().enumerate(){
             let r = rect(
-                x + (i % cols) as f32 * step,
-                start + (i / cols) as f32 * (ch + 76.) - self.scroll,
+                x + (n % cols) as f32 * step,
+                top + (n / cols) as f32 * (ch + 76.) - self.scroll,
                 step - 16.,
                 ch,
             );
@@ -369,6 +385,9 @@ impl App {
                 SUB,
             );
             u.hit(rect(r.left(), r.top(), r.width(), ch + 56.), Act::Open(i));
+            let badge=rect(r.right()-42.,r.top()+2.,40.,40.);
+            fill(&p,badge.shrink(4.),9,C::from_white_alpha(225));
+            u.icon(badge,Act::MoveBook(i),icon::FOLDER_OPEN,false);
         }
     }
 }
@@ -416,24 +435,25 @@ impl App {
         use Act::*;
         let new = self.screen == Screen::New;
         let rename = self.screen == Screen::Rename;
-        let title = if new {
+        let folder=self.screen==Screen::FolderName;
+        let title = if folder {"Nueva carpeta"} else if new {
             "Nuevo cuaderno"
         } else if rename {
             "Cambiar título"
         } else {
             "Papel"
         };
-        u.head(title, Some((Create, if new { "Crear" } else { "Aplicar" })));
+        u.head(title, Some((Create, if new || folder { "Crear" } else { "Aplicar" })));
         u.clip(56., 0.);
         let w = (u.w - 24.).min(550.);
         let x = (u.w - w) / 2.;
         let p = u.p.clone();
         let mut y = 66. - self.scroll;
-        if new || rename {
+        if new || rename || folder {
             let field = rect(x, y, w, 44.);
             fill(&p, field, 9, WHITE);
             p.rect_stroke(field, 9, (1., GREEN), StrokeKind::Inside);
-            let hint = if new {
+            let hint = if folder {format!("Carpeta {}",self.lib.folders.len()+1)} else if new {
                 format!("Cuaderno {}", self.lib.books.len() + 1)
             } else {
                 "Título".into()
@@ -533,7 +553,7 @@ impl App {
             u.palette(x, y, w, COVERS, self.cover, Cover);
             y += 56.;
         }
-        if !rename {
+        if !rename && !folder {
             label(&p, pos2(x + 3., y + 9.), "Tamaño", 14., SUB);
             y += 23.;
             for (i, s) in SIZES.iter().enumerate() {
@@ -563,7 +583,7 @@ impl App {
                 paper(
                     &p.with_clip_rect(preview),
                     rect(preview.min.x, preview.min.y, preview.width(), 42.),
-                    i,
+                    model::Paper{pattern:i,spacing:self.paper.spacing,..Default::default()},
                     1.5,
                     true,
                 );
@@ -581,6 +601,15 @@ impl App {
                 u.hit(r, Pattern(i));
             }
             y += 96.;
+            u.field(rect(x,y,w,45.),Control::Spacing,if self.paper.pattern==1{"Interlineado"}else{"Separación"},self.paper.step(),GREEN);
+            y+=63.;
+            label(&p,pos2(x+4.,y),"Márgenes de la hoja",15.,SUB);
+            y+=14.;
+            for (i,t) in ["Izquierdo","Superior","Derecho","Inferior"].iter().enumerate(){
+                u.field(rect(x,y,w,45.),Control::Margin(i),t,self.paper.margins[i] as usize,GREEN);
+                y+=46.;
+            }
+            y+=10.;
             if !new {
                 center(
                     &p,
@@ -595,7 +624,7 @@ impl App {
         u.button(
             rect(x, y, w, 52.),
             Create,
-            if new {
+            if folder {"Crear carpeta"} else if new {
                 "Crear cuaderno"
             } else {
                 "Aplicar cambios"
@@ -610,6 +639,7 @@ impl App {
         let marker = self.tool == self::Tool::Marker;
         u.head(
             match self.screen {
+                Screen::Erasers=>"Borrador",
                 Screen::Delete => "Eliminar página",
                 Screen::Export => "Exportar PDF",
                 Screen::Style if marker => "Resaltador",
@@ -623,7 +653,15 @@ impl App {
         u.clip(56., 0.);
         let p = u.p.clone();
         let y = 75. - self.scroll;
-        if self.screen == Screen::Export {
+        if self.screen==Screen::Erasers {
+            for (i,(name,help)) in [("Por trazo","Elimina cada trazo que toques."),("Por píxeles","Borra solo la zona por donde pases.")].iter().enumerate(){
+                let r=rect(x,y+100.*i as f32,w,52.);
+                u.button(r,Partial(i==1),name,self.partial==(i==1));
+                center(&p,r.center()+vec2(0.,45.),help,14.,SUB);
+            }
+            self.max_scroll=(280.-u.h).max(0.);
+            return;
+        } else if self.screen == Screen::Export {
             let book = self.lib.book();
             let page = self.lib.page();
             let area = rect(x + 2., y, w - 4., 112.);
@@ -638,7 +676,7 @@ impl App {
             );
             fill(&p, sheet, 2, WHITE);
             if !self.no_paper {
-                paper(&p, sheet, page.paper.pattern, scale, true);
+                paper(&p, sheet, page.paper, scale, true);
             }
             let frame = Frame {
                 canvas: area,
@@ -722,13 +760,15 @@ impl App {
         } else if style {
             let k = self.style_index();
             label(&p, pos2(x + 4., y + 10.), "Grosor", 15., SUB);
-            for i in 0..4 {
+            p.text(pos2(x+w-5.,y+10.),Align2::RIGHT_CENTER,format!("{:.2} mm",self.widths[k]).replace('.',","),FontId::proportional(16.),GREEN);
+            let presets=[[0.45,0.85,1.55,2.5],[2.8,5.,7.,10.]][k];
+            for (i,&width) in presets.iter().enumerate() {
                 let r = rect(x + i as f32 * w / 4., y + 28., w / 4., 58.);
                 fill(
                     &p,
                     r.shrink(3.),
                     10,
-                    if self.widths[k] == i { MINT } else { WHITE },
+                    if self.widths[k] == width { MINT } else { WHITE },
                 );
                 line(
                     &p,
@@ -739,6 +779,8 @@ impl App {
                 );
                 u.hit(r, Width(i));
             }
+            u.slider(rect(x,y+86.,w,40.),Control::Width,self.widths[k],marker,GREEN);
+            let y=y+31.;
             label(&p, pos2(x + 4., y + 110.), "Color", 15., SUB);
             u.palette(
                 x,
@@ -748,6 +790,8 @@ impl App {
                 self.colors[k],
                 Color,
             );
+            u.button(rect(x,y+182.,w,46.),Colors,"Más colores y personalizado",false);
+            let y=y+44.;
             let mut done = 201.;
             if !marker {
                 label(&p, pos2(x + 4., y + 209.), "Suavizado del trazo", 15., SUB);
@@ -968,7 +1012,7 @@ impl App {
         );
         fill(&q, f.sheet, 2, WHITE);
         let q = q.with_clip_rect(f.sheet);
-        paper(&q, f.sheet, page.paper.pattern, f.scale, false);
+        paper(&q, f.sheet, page.paper, f.scale, false);
         let ppp = p.ctx().pixels_per_point();
         if self.cache.sheet != Some((f.sheet, ppp)) {
             self.cache = InkCache {
@@ -976,13 +1020,22 @@ impl App {
                 ..Default::default()
             };
         }
-        self.cache.items.truncate(page.strokes.len());
-        self.cache.items.resize_with(page.strokes.len(), || None);
+        let strokes=match &self.gesture{Some(Gesture::Partial(_,_,list,_))=>list,_=>&page.strokes};
+        let resize=if let Some(Gesture::Scale(_,_,factor))=self.gesture {
+            self.selection_bounds().map(|r|(r.min,factor))
+        }else{None};
+        self.cache.items.truncate(strokes.len());
+        self.cache.items.resize_with(strokes.len(), || None);
         for marker in [true, false] {
-            for (i, s) in page.strokes.iter().enumerate() {
+            for (i, s) in strokes.iter().enumerate() {
                 if s.marker != marker
                     || matches!(&self.gesture,Some(Gesture::Erase(_,_,set)) if set.contains(&i))
                 {
+                    continue;
+                }
+                if let Some((origin,scale))=resize && self.selected.contains(&i) {
+                    let transformed=geometry::transform(s,origin,scale,Vec2::ZERO);
+                    stroke(&q,&f,&transformed,Vec2::ZERO);
                     continue;
                 }
                 let offset = match &self.gesture {
@@ -1028,7 +1081,7 @@ impl App {
                 (1.7, GREEN),
             ));
         }
-        if let Some(Gesture::Erase(_, at, _)) = self.gesture {
+        if let Some(Gesture::Erase(_, at, _)|Gesture::Partial(_,at,_,_)) = self.gesture {
             q.circle_stroke(f.screen(at), 9., (1., SUB));
         }
         if let Some(r) = self.selection_bounds() {
@@ -1037,9 +1090,14 @@ impl App {
             } else {
                 Vec2::ZERO
             };
-            let r = Rect::from_min_max(f.screen(r.min + off), f.screen(r.max + off)).expand(5.);
+            let corner=f.screen(r.min+r.size()*resize.map_or(1.,|(_,scale)|scale)+off);
+            let r = Rect::from_min_max(f.screen(r.min + off),corner).expand(5.);
             fill(&q, r, 4, C::from_rgba_unmultiplied(40, 145, 120, 28));
             q.rect_stroke(r, 4, (1.5, GREEN), StrokeKind::Outside);
+            if r.size().length()>21. {
+                fill(&p.with_clip_rect(canvas),Rect::from_center_size(corner,Vec2::splat(22.)),11,GREEN);
+                center(&p.with_clip_rect(canvas),corner,icon::ARROWS_OUT_SIMPLE,16.,WHITE);
+            }
         }
         fill(&p, rect(0., 0., w, top), 0, WHITE);
         u.icon(rect(1., 2., 46., 48.), Act::Home, icon::CARET_LEFT, false);
@@ -1072,11 +1130,11 @@ impl App {
         );
         let y = if compact { 2. } else { 53. };
         let avail = if compact { w - 110. - tw } else { w };
-        let step = (avail / 7.).min(55.);
+        let step = (avail / 8.).min(55.);
         let left = if compact {
-            w - 54. - 7. * step
+            w - 54. - 8. * step
         } else {
-            (w - 7. * step) / 2.
+            (w - 8. * step) / 2.
         };
         for (i, (tool, glyph)) in [
             (Tool::Pen, icon::PEN_NIB),
@@ -1091,21 +1149,24 @@ impl App {
                 rect(left + i as f32 * step, y, step, 48.),
                 Act::Tool(tool),
                 glyph,
-                self.tool == tool,
+                self.tool == tool && !(tool==Tool::Pen && self.shapes),
             );
         }
-        let swatch = rect(left + step * 4., y, step, 48.);
+        let er=pos2(left+2.5*step,y+42.);
+        if self.partial {p.circle_filled(er,2.5,GREEN);}
+        u.icon(rect(left+4.*step,y,step,48.),Act::Shapes,icon::SHAPES,self.tool==Tool::Pen && self.shapes);
+        let swatch = rect(left + step * 5., y, step, 48.);
         let color = if self.tool == Tool::Marker {
-            MARKERS[self.colors[1]]
+            ink_color(true,self.colors[1])
         } else {
-            PENS[self.colors[0]]
+            ink_color(false,self.colors[0])
         };
         p.circle_filled(swatch.center(), 10., color);
         p.circle_stroke(swatch.center(), 13., (1., EDGE));
         u.hit(swatch, Act::Style);
         for (i, a, glyph, on) in [
-            (5., Act::Undo, icon::ARROW_U_UP_LEFT, !self.undo.is_empty()),
-            (6., Act::Redo, icon::ARROW_U_UP_RIGHT, !self.redo.is_empty()),
+            (6., Act::Undo, icon::ARROW_U_UP_LEFT, !self.undo.is_empty()),
+            (7., Act::Redo, icon::ARROW_U_UP_RIGHT, !self.redo.is_empty()),
         ] {
             let r = rect(left + i * step, y, step, 48.);
             if on {
@@ -1168,34 +1229,32 @@ impl App {
                 icon::FILE_PLUS,
                 true,
             );
-            if w > 410. {
-                u.icon(
-                    rect(w - cw * 2.2, bottom, cw, 48.),
-                    Act::Pages,
-                    icon::GRID_FOUR,
-                    false,
-                );
+            if self.tool==Tool::Lasso && !self.clipboard.is_empty(){
+                let paste=rect(w-90.,bottom-54.,84.,48.);
+                u.button(paste,Act::Paste,"Pegar",true);
             }
+            if w>410. {u.icon(rect(w-cw*2.2,bottom,cw,48.),Act::Pages,icon::GRID_FOUR,false);}
         } else {
-            for (i, (a, s)) in [
-                (Act::CopySelection, "Duplicar"),
-                (Act::DeleteSelection, "Borrar"),
-                (Act::ClearSelection, "Listo"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                u.button(rect(i as f32 * w / 3., bottom, w / 3., 48.), a, s, i == 2);
+            let mut actions=vec![(Act::Copy,"Copiar"),(Act::CopySelection,"Duplicar"),(Act::DeleteSelection,"Borrar")];
+            if !self.clipboard.is_empty(){actions.push((Act::Paste,"Pegar"));}
+            actions.push((Act::ClearSelection,"Listo"));
+            let step=w/actions.len() as f32;
+            for (i,(a,s)) in actions.into_iter().enumerate(){
+                u.button(rect(i as f32*step,bottom,step,48.),a,s,a==Act::ClearSelection);
             }
         }
     }
 }
-fn paper(p: &Painter, r: Rect, pattern: usize, scale: f32, preview: bool) {
+fn paper(p: &Painter, r: Rect, paper: Paper, scale: f32, preview: bool) {
+    let pattern=paper.pattern;
+    let [l,t,right,b]=paper.margins.map(f32::from);
+    let r=Rect::from_min_max(r.min+vec2(l,t)*scale,r.max-vec2(right,b)*scale);
+    if paper.margins!=[0;4]{p.rect_stroke(r,0,(0.9,C::from_rgb(225,167,156)),StrokeKind::Inside);}
     if pattern == 0 {
         return;
     }
     let p = &p.with_clip_rect(r);
-    let step = (if pattern == 1 { 8. } else { 5. }) * scale;
+    let step = paper.step() as f32 * scale;
     let clip = p.clip_rect();
     let col = if preview {
         C::from_rgb(174, 192, 205)
@@ -1252,9 +1311,9 @@ fn stroke(p: &Painter, f: &Frame, s: &Ink, offset: Vec2) {
 // One triangle strip per stroke. Width follows the pressure samples.
 fn geometry(f: &Frame, s: &Ink, offset: Vec2, ppp: f32) -> Vec<Shape> {
     let color = if s.marker {
-        MARKERS[s.color].gamma_multiply(0.60)
+        ink_color(true,s.color).gamma_multiply(0.60)
     } else {
-        PENS[s.color]
+        ink_color(false,s.color)
     };
     let pos = |pt: &Point| f.screen(pt.pos() + offset);
     let radius =

@@ -142,6 +142,7 @@ fn all_paper_combinations_keep_ink() {
                     size,
                     pattern,
                     wide,
+                        ..Default::default()
                 };
                 a.apply(Act::Create);
                 let r = Rect::from_min_size(Pos2::ZERO, a.paper.dims());
@@ -317,6 +318,7 @@ fn capture() {
                 pattern: i,
                 size: 0,
                 wide: false,
+                        ..Default::default()
             },
             i,
         );
@@ -618,6 +620,7 @@ fn export_all_papers_with_cross_references() {
                     size,
                     pattern,
                     wide,
+                        ..Default::default()
                 });
                 if size == 0 && !wide {
                     trigonometry(Arc::make_mut(&mut page));
@@ -688,3 +691,5 @@ fn export_and_pen_controls_in_short_windows() {
         assert!(a.exporting && !a.export.as_ref().unwrap().background);
     }
 }
+
+mod edition;
