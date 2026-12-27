@@ -13,8 +13,7 @@ fn main() {
     let platform = env::var_os("ANDROID_JAR")
         .map(PathBuf::from)
         .unwrap_or_else(|| sdk.join("platforms/android-35/android.jar"));
-    let key = env::var_os("CUADERNO_KEYSTORE").expect("CUADERNO_KEYSTORE");
-    env::var("CUADERNO_PASSWORD").expect("CUADERNO_PASSWORD");
+    let unsigned = env::args().nth(1).as_deref() == Some("--unsigned");
     let out = PathBuf::from("target/apk");
     fs::create_dir_all(&out).unwrap();
     run(Command::new(tools.join("aapt2")).args([
@@ -89,6 +88,14 @@ fn main() {
         "target/apk/base.apk",
         "target/apk/aligned.apk",
     ]));
+    if unsigned {
+        let output = "target/Cuaderno-0.3.0-unsigned.apk";
+        fs::copy("target/apk/aligned.apk",output).unwrap();
+        run(Command::new(tools.join("zipalign")).args(["-c", "-P", "16", "4", output]));
+        return;
+    }
+    let key = env::var_os("CUADERNO_KEYSTORE").expect("CUADERNO_KEYSTORE");
+    env::var("CUADERNO_PASSWORD").expect("CUADERNO_PASSWORD");
     let apk = "target/Cuaderno-0.3.0.apk";
     run(Command::new(tools.join("apksigner"))
         .args(["sign", "--ks"])

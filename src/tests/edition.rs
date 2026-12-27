@@ -124,3 +124,75 @@ fn copy_to_another_page_resize_and_undo(){
     assert_eq!(a.lib.page().strokes.len(),1);
     assert_eq!(a.lib.book().pages[0].strokes.len(),1);
 }
+
+#[test]
+fn opens_original_books_with_default_margins() {
+    use bincode::Options;
+    let dir=std::env::temp_dir().join(format!("cuaderno-migrate-{}",std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stroke=path(&[(20.,30.),(44.,56.)]);
+    let page=((2usize,1usize,true),vec![stroke]);
+    let book=("Física".to_owned(),vec![page],0usize,4usize);
+    let mut data=b"CUADERNO\x01".to_vec();
+    bincode::options().serialize_into(&mut data,&(vec![book],0usize,true)).unwrap();
+    std::fs::write(dir.join("library"),&data).unwrap();
+    let (lib,recovered)=store::load(&dir).unwrap();
+    assert!(!recovered && lib.pen_only);
+    assert_eq!(lib.book().name,"Física");
+    assert_eq!(lib.book().folder,0);
+    assert_eq!(lib.page().paper.margins,[0;4]);
+    assert_eq!(lib.page().paper.step(),8);
+    assert_eq!(lib.page().strokes[0].points[1].x,44.);
+    {
+        let writer=store::Writer::new(dir.clone(),false);
+        writer.submit(1,&lib);
+    }
+    assert_eq!(std::fs::read(dir.join("previous")).unwrap(),data);
+    assert_eq!(store::load(&dir).unwrap().0.book().cover,4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn partial_erase_cancellation_and_undo(){
+    let mut a=app();
+    a.lib.edit_page().strokes.push(Arc::new(path(&[(20.,50.),(150.,50.)])));
+    a.apply(Act::Tool(Tool::Eraser));
+    a.partial=true;
+    let point=a.frame.unwrap().screen(pos2(70.,50.));
+    let tip=contact(point.x,point.y,true);
+    for canceled in [true,false] {
+        a.down(1,tip);
+        a.up(1,tip,canceled);
+        assert_eq!(a.lib.page().strokes.len(),if canceled{1}else{2});
+    }
+    a.apply(Act::Undo);
+    assert_eq!(a.lib.page().strokes[0].points[1].x,150.);
+}
+
+#[test]
+fn slider_color_and_pdf_share_ink_and_margins(){
+    let mut a=app();
+    let ctx=ui::context();
+    a.apply(Act::Style);
+    render(&mut a,&ctx,360.,620.);
+    let bar=a.hits.iter().find(|(_,act)|*act==Act::Slide(Control::Width)).unwrap().0;
+    let p=bar.center();
+    a.down(1,contact(p.x,p.y,false));
+    a.up(1,contact(bar.right(),p.y,false),false);
+    assert_eq!(a.widths[0],5.);
+    a.apply(Act::Colors);
+    a.rgb=[255,0,0];
+    a.apply(Act::Custom);
+    a.lib.edit_page().paper=Paper{margins:[10,20,30,40],pattern:1,spacing:9,..Default::default()};
+    render(&mut a,&ctx,360.,620.);
+    draw(&mut a);
+    assert_eq!(a.lib.page().strokes[0].color,RGB+0xff0000);
+    assert_eq!(a.lib.swatches[0],RGB+0xff0000);
+    assert!(a.lib.valid());
+    let mut pdf=Vec::new();
+    pdf::Document::new(a.lib.book(),false,true).write(&mut pdf).unwrap();
+    let s=String::from_utf8_lossy(&pdf);
+    assert!(s.contains("10 20 170 237 re S"));
+    assert!(s.contains("10 29 m 180 29 l S"));
+    assert!(s.contains("1.00000 0.00000 0.00000 RG"));
+}
