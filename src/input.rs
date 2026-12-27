@@ -28,8 +28,8 @@ impl Gesture {
         }
     }
 }
-fn pressure(c: Contact) -> f32 {
-    if c.stylus && c.force > 0. && c.force.is_finite() {
+fn pressure(c: Contact, enabled: bool) -> f32 {
+    if enabled && c.stylus && c.force > 0. && c.force.is_finite() {
         0.48 + 0.88 * c.force.min(1.).sqrt()
     } else {
         1.
@@ -58,7 +58,36 @@ impl App {
             .find(|(rect, _)| rect.contains(p))
             .map(|x| x.1)
     }
+    // Proximity is advisory. Some drivers omit HoverExit, so it expires by itself.
+    pub fn proximity(&mut self, near: bool) {
+        self.near = near.then(std::time::Instant::now);
+        if near
+            && !self.contacts.values().any(|t| t.stylus)
+            && matches!(
+                self.gesture,
+                Some(
+                    Gesture::Draw(..)
+                        | Gesture::Loop(..)
+                        | Gesture::Move(..)
+                        | Gesture::Erase(..)
+                        | Gesture::Pinch(..)
+                )
+            )
+        {
+            self.abort();
+            self.update_frame();
+        }
+    }
     pub fn down(&mut self, id: i32, c: Contact) {
+        if !c.stylus
+            && self.frame.is_some_and(|f| f.canvas.contains(c.p))
+            && self
+                .near
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(220))
+        {
+            return;
+        }
+
         let active_pen = self.contacts.values().any(|t| t.stylus);
         self.contacts.insert(id, c);
         if active_pen {
@@ -106,7 +135,7 @@ impl App {
                         points: vec![Point {
                             x: p.x,
                             y: p.y,
-                            force: pressure(c),
+                            force: pressure(c, self.pen.pressure),
                         }],
                     },
                 )
@@ -167,11 +196,33 @@ impl App {
             Some(Gesture::Draw(_, ink)) => {
                 let prev = ink.points.last().unwrap();
                 if prev.pos().distance(p) * f.scale >= 0.22 {
-                    ink.points.push(Point {
+                    let next = Point {
                         x: p.x,
                         y: p.y,
-                        force: prev.force * 0.35 + pressure(c) * 0.65,
-                    });
+                        force: if c.stylus && c.force == 0. {
+                            prev.force
+                        } else {
+                            prev.force * 0.35 + pressure(c, self.pen.pressure) * 0.65
+                        },
+                    };
+                    // Filter just the previous sample. Keep the live tip and both endpoints exact.
+                    let n = ink.points.len();
+                    if self.pen.smooth > 0 && n >= 2 && !ink.marker {
+                        let a = ink.points[n - 2].pos();
+                        let b = prev.pos();
+                        let ab = b - a;
+                        let bc = p - b;
+                        if ab.dot(bc) > 0. {
+                            let t = ab.length() / (ab.length() + bc.length());
+                            let delta = a.lerp(p, t) - b;
+                            let max = if self.pen.smooth == 1 { 0.12 } else { 0.32 };
+                            let gain: f32 = if self.pen.smooth == 1 { 0.32 } else { 0.68 };
+                            let pos = b + delta * gain.min(max / delta.length().max(0.0001));
+                            ink.points[n - 1].x = pos.x;
+                            ink.points[n - 1].y = pos.y;
+                        }
+                    }
+                    ink.points.push(next);
                 }
             }
             Some(Gesture::Erase(_, last, hidden)) => {

@@ -17,7 +17,7 @@ const COVERS: [C; 6] = [
     C::from_rgb(166, 122, 46),
     C::from_rgb(53, 68, 85),
 ];
-const PENS: [C; 6] = [
+pub(super) const PENS: [C; 6] = [
     C::from_rgb(31, 42, 54),
     C::from_rgb(41, 93, 205),
     C::from_rgb(207, 49, 62),
@@ -25,7 +25,7 @@ const PENS: [C; 6] = [
     C::from_rgb(133, 65, 195),
     C::from_rgb(223, 110, 30),
 ];
-const MARKERS: [C; 6] = [
+pub(super) const MARKERS: [C; 6] = [
     C::from_rgb(119, 226, 175),
     C::from_rgb(255, 225, 70),
     C::from_rgb(255, 145, 187),
@@ -108,6 +108,25 @@ impl Panel {
             } else {
                 TEXT
             },
+        );
+        self.hit(r, a);
+    }
+    fn switch(&mut self, r: Rect, a: Act, text: &str, on: bool) {
+        let p = &self.p;
+        fill(
+            p,
+            r.shrink(2.),
+            11,
+            if self.pressed == Some(a) { MINT } else { WHITE },
+        );
+        p.rect_stroke(r.shrink(2.), 11, (1., EDGE), StrokeKind::Inside);
+        label(p, pos2(r.left() + 16., r.center().y), text, 15., TEXT);
+        let rail = Rect::from_center_size(r.right_center() - vec2(37., 0.), vec2(42., 24.));
+        fill(p, rail, 12, if on { GREEN } else { C::from_gray(155) });
+        p.circle_filled(
+            rail.center() + vec2(if on { 9. } else { -9. }, 0.),
+            9.,
+            WHITE,
         );
         self.hit(r, a);
     }
@@ -592,6 +611,7 @@ impl App {
         u.head(
             match self.screen {
                 Screen::Delete => "Eliminar página",
+                Screen::Export => "Exportar PDF",
                 Screen::Style if marker => "Resaltador",
                 Screen::Style => "Pluma",
                 _ => "Opciones",
@@ -603,7 +623,103 @@ impl App {
         u.clip(56., 0.);
         let p = u.p.clone();
         let y = 75. - self.scroll;
-        if style {
+        if self.screen == Screen::Export {
+            let book = self.lib.book();
+            let page = self.lib.page();
+            let area = rect(x + 2., y, w - 4., 112.);
+            fill(&p, area, 14, MINT);
+            let scale = 84. / page.paper.dims().max_elem();
+            let sheet = Rect::from_center_size(pos2(x + 58., y + 56.), page.paper.dims() * scale);
+            fill(
+                &p,
+                sheet.translate(vec2(1., 2.)),
+                2,
+                C::from_black_alpha(23),
+            );
+            fill(&p, sheet, 2, WHITE);
+            if !self.no_paper {
+                paper(&p, sheet, page.paper.pattern, scale, true);
+            }
+            let frame = Frame {
+                canvas: area,
+                sheet,
+                scale,
+            };
+            let preview = p.with_clip_rect(sheet);
+            for marker in [true, false] {
+                for s in page.strokes.iter().filter(|s| s.marker == marker) {
+                    stroke(&preview, &frame, s, Vec2::ZERO);
+                }
+            }
+            fit(&p, pos2(x + 114., y + 32.), w - 128., &book.name, 18., TEXT);
+            label(
+                &p,
+                pos2(x + 114., y + 57.),
+                &format!(
+                    "{}  ·  Página {} de {}",
+                    SIZES[page.paper.size],
+                    book.index + 1,
+                    book.pages.len()
+                ),
+                13.,
+                SUB,
+            );
+            label(&p, pos2(x + 114., y + 81.), "PDF  /  Descargas", 13., GREEN);
+            let y = y + 63.;
+            if self.exporting {
+                center(&p, pos2(u.w / 2., y + 100.), "Creando PDF…", 17., GREEN);
+            } else {
+                u.switch(
+                    rect(x, y + 63., w, 52.),
+                    Background,
+                    "Incluir plantilla",
+                    !self.no_paper,
+                );
+                u.button(
+                    rect(x, y + 127., w, 52.),
+                    Pdf(false),
+                    &format!("Página actual   ·   {}", book.index + 1),
+                    false,
+                );
+                u.button(
+                    rect(x, y + 182., w, 52.),
+                    Pdf(true),
+                    &format!("Cuaderno completo   ·   {}", book.pages.len()),
+                    true,
+                );
+                if let Some(result) = &self.result {
+                    match result {
+                        Ok(name) => {
+                            fill(&p, rect(x + 2., y + 252., w - 4., 72.), 12, MINT);
+                            label(
+                                &p,
+                                pos2(x + 16., y + 274.),
+                                "PDF guardado en Descargas",
+                                15.,
+                                GREEN,
+                            );
+                            fit(&p, pos2(x + 16., y + 299.), w - 32., name, 13., SUB);
+                        }
+                        Err(message) => fit(&p, pos2(x + 6., y + 270.), w - 12., message, 14., RED),
+                    }
+                } else {
+                    center(
+                        &p,
+                        pos2(u.w / 2., y + 264.),
+                        "El PDF conserva la tinta y el tamaño.",
+                        14.,
+                        SUB,
+                    );
+                    center(
+                        &p,
+                        pos2(u.w / 2., y + 286.),
+                        "Los originales se editan en la aplicación.",
+                        13.,
+                        SUB,
+                    );
+                }
+            }
+        } else if style {
             let k = self.style_index();
             label(&p, pos2(x + 4., y + 10.), "Grosor", 15., SUB);
             for i in 0..4 {
@@ -632,7 +748,28 @@ impl App {
                 self.colors[k],
                 Color,
             );
-            u.button(rect(x, y + 201., w, 50.), Close, "Listo", true);
+            let mut done = 201.;
+            if !marker {
+                label(&p, pos2(x + 4., y + 209.), "Suavizado del trazo", 15., SUB);
+                for (i, text) in ["Directo", "Suave", "Intenso"].iter().enumerate() {
+                    u.button(
+                        rect(x + i as f32 * w / 3., y + 228., w / 3., 48.),
+                        Smoothing(i as u8),
+                        text,
+                        self.pen.smooth == i as u8,
+                    );
+                }
+                u.switch(
+                    rect(x, y + 284., w, 50.),
+                    Pressure,
+                    "Presión del lápiz",
+                    self.pen.pressure,
+                );
+                done = 348.;
+            }
+            u.button(rect(x, y + done, w, 50.), Close, "Listo", true);
+            self.max_scroll = (y + self.scroll + done + 68. - u.h).max(0.);
+            return;
         } else if self.screen == Screen::Delete {
             center(
                 &p,
@@ -657,25 +794,24 @@ impl App {
             );
         } else {
             for (i, (a, t)) in [
+                (Export, "Exportar PDF"),
                 (Rename, "Cambiar título"),
                 (Paper, "Tamaño y plantilla"),
                 (Pages, "Organizar páginas"),
-                (
-                    PenOnly,
-                    if self.lib.pen_only {
-                        "Solo lápiz   ✓"
-                    } else {
-                        "Lápiz y dedo   ✓"
-                    },
-                ),
             ]
             .iter()
             .enumerate()
             {
-                u.button(rect(x, y + i as f32 * 55., w, 51.), *a, t, *a == PenOnly);
+                u.button(rect(x, y + i as f32 * 55., w, 51.), *a, t, *a == Export);
             }
+            u.switch(
+                rect(x, y + 220., w, 51.),
+                PenOnly,
+                "Solo lápiz",
+                self.lib.pen_only,
+            );
             for (i, t) in [
-                "Toca el botón verde para cambiar el modo.",
+                "Desactívalo para escribir con el dedo.",
                 "Solo lápiz evita las marcas de la palma.",
                 "Usa dos dedos para mover y ampliar.",
                 "Toca la pluma dos veces para ajustarla.",
@@ -683,10 +819,10 @@ impl App {
             .iter()
             .enumerate()
             {
-                center(&p, pos2(u.w / 2., y + 242. + i as f32 * 24.), t, 13., SUB);
+                center(&p, pos2(u.w / 2., y + 297. + i as f32 * 24.), t, 13., SUB);
             }
         }
-        self.max_scroll = (y + self.scroll + 345. - u.h).max(0.);
+        self.max_scroll = (y + self.scroll + 407. - u.h).max(0.);
     }
     fn transfer(&mut self, u: &mut Panel) {
         u.head("Mover página", None);

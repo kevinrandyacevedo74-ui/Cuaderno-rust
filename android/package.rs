@@ -89,7 +89,7 @@ fn main() {
         "target/apk/base.apk",
         "target/apk/aligned.apk",
     ]));
-    let apk = "target/Cuaderno-0.1.0.apk";
+    let apk = "target/Cuaderno-0.2.0.apk";
     run(Command::new(tools.join("apksigner"))
         .args(["sign", "--ks"])
         .arg(key)

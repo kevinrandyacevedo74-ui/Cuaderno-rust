@@ -5,6 +5,7 @@
 mod android;
 mod input;
 mod model;
+mod pdf;
 mod store;
 mod ui;
 
@@ -34,6 +35,7 @@ enum Screen {
     Delete,
     Style,
     Settings,
+    Export,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
@@ -57,6 +59,11 @@ enum Act {
     Transfer,
     Style,
     Settings,
+    Export,
+    Pdf(bool),
+    Background,
+    Smoothing(u8),
+    Pressure,
     SendTo(usize),
     Go(usize),
     Add,
@@ -95,8 +102,27 @@ impl Frame {
         self.sheet.min + p.to_vec2() * self.scale
     }
 }
+#[derive(Clone, Copy, PartialEq)]
+struct Pen {
+    smooth: u8,
+    pressure: bool,
+}
+impl Default for Pen {
+    fn default() -> Self {
+        Self {
+            smooth: 1,
+            pressure: true,
+        }
+    }
+}
 #[derive(Default)]
 struct App {
+    pen: Pen,
+    near: Option<std::time::Instant>,
+    no_paper: bool,
+    export: Option<pdf::Document>,
+    exporting: bool,
+    result: Option<Result<String, String>>,
     lib: Library,
     screen: Screen,
     tool: Tool,
@@ -303,6 +329,18 @@ impl App {
                 self.show(Screen::Style)
             }
             Settings => self.show(Screen::Settings),
+            Export => self.show(Screen::Export),
+            Background => self.no_paper = !self.no_paper,
+            Pdf(all) => {
+                if !self.exporting {
+                    self.result = None;
+                    self.export = Some(pdf::Document::new(self.lib.book(), all, !self.no_paper));
+                    self.exporting = true;
+                    self.scroll = 0.;
+                }
+            }
+            Smoothing(n) => self.pen.smooth = n,
+            Pressure => self.pen.pressure = !self.pen.pressure,
             Go(i) => self.go(i),
             Add | Duplicate => {
                 self.change();

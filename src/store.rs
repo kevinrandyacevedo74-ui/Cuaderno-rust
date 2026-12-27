@@ -110,6 +110,20 @@ impl Drop for Writer {
         }
     }
 }
+pub fn load_pen(dir: &Path) -> crate::Pen {
+    match fs::read(dir.join("pen")).as_deref() {
+        Ok([smooth @ 0..=2, pressure @ 0..=1]) => crate::Pen {
+            smooth: *smooth,
+            pressure: *pressure != 0,
+        },
+        _ => crate::Pen::default(),
+    }
+}
+pub fn save_pen(dir: &Path, pen: crate::Pen) -> io::Result<()> {
+    let tmp = dir.join("pen.tmp");
+    fs::write(&tmp, [pen.smooth, pen.pressure as u8])?;
+    fs::rename(tmp, dir.join("pen"))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

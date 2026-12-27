@@ -1,4 +1,5 @@
 use super::*;
+mod downloads;
 use android_activity::{
     AndroidApp, InputStatus, MainEvent, PollEvent,
     input::{InputEvent, KeyAction, Keycode, MotionAction, MotionEvent, ToolType},
@@ -165,6 +166,10 @@ impl Viewport {
             let tool = pointer.tool_type();
             let point = |x: f32, y: f32| pos2(x / self.scale, y / self.scale) - self.offset;
             let stylus = matches!(tool, ToolType::Stylus | ToolType::Eraser);
+            if stylus && matches!(action, HoverEnter | HoverMove | HoverExit) {
+                state.proximity(action != HoverExit);
+                continue;
+            }
             let sample = Contact {
                 stylus,
                 rubber: tool == ToolType::Eraser || stylus && event.button_state().stylus_primary(),
@@ -217,7 +222,10 @@ fn android_main(app: AndroidApp) {
     let mut state = App::with_library(lib);
     state.recovered = recovered;
     state.damaged = blocked;
-    let writer = store::Writer::new(dir, recovered);
+    let mut pen = store::load_pen(&dir);
+    state.pen = pen;
+    let writer = store::Writer::new(dir.clone(), recovered);
+    let (sender, results) = std::sync::mpsc::channel();
     let mut viewport = Viewport {
         scale: 1.,
         offset: Vec2::ZERO,
@@ -226,7 +234,7 @@ fn android_main(app: AndroidApp) {
     let (mut redraw, mut quit, mut submitted, mut active) = (false, false, 0, false);
     let mut reported = 0;
     while !quit {
-        let pending = submitted > reported;
+        let pending = submitted > reported || state.exporting;
         let timeout = if redraw && active {
             Some(Duration::ZERO)
         } else if pending {
@@ -290,6 +298,24 @@ fn android_main(app: AndroidApp) {
                 _ => {}
             }
         });
+        if pen != state.pen {
+            pen = state.pen;
+            if let Err(e) = store::save_pen(&dir, pen) {
+                log::warn!("Preferencias: {e}");
+            }
+        }
+        if let Some(job) = state.export.take() {
+            let android = app.clone();
+            let sender = sender.clone();
+            std::thread::spawn(move || {
+                let _ = sender.send(downloads::export(&android, job));
+            });
+        }
+        if let Ok(result) = results.try_recv() {
+            state.exporting = false;
+            state.result = Some(result);
+            redraw = true;
+        }
         if state.rev != submitted && !blocked {
             writer.submit(state.rev, &state.lib);
             submitted = state.rev;

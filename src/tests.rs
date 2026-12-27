@@ -334,6 +334,10 @@ fn capture() {
     a.saved = a.rev;
     snapshot(&mut a, "horizontal", 1420, 640);
     snapshot(&mut a, "tablet", 1600, 1152);
+    a.apply(Act::Style);
+    snapshot(&mut a, "pluma", 720, 1360);
+    a.apply(Act::Export);
+    snapshot(&mut a, "exportar", 720, 1360);
     painter.destroy();
     api.make_current(display, None, None, None).unwrap();
     api.destroy_context(display, glctx).unwrap();
@@ -510,4 +514,177 @@ fn trigonometry(page: &mut Page) {
     trace(&[(139., 209.), (139., 203.), (145., 203.)], 0, 0.7, false);
     trace(&[(126., 209.), (125., 203.), (122., 197.)], 1, 0.9, false);
     trace(&[(145., 179.)], 1, 3.5, false);
+}
+
+#[test]
+fn proximity_cancels_touch_and_expires() {
+    let mut a = app();
+    let finger = contact(120., 120., false);
+    a.down(1, finger);
+    a.proximity(true);
+    a.up(1, finger, false);
+    a.down(2, finger);
+    a.up(2, finger, false);
+    assert!(a.lib.page().strokes.is_empty());
+    draw(&mut a);
+    a.near = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    a.down(3, finger);
+    a.up(3, finger, false);
+    assert_eq!(a.lib.page().strokes.len(), 2);
+}
+
+#[test]
+fn smoothing_preserves_pen_endpoints_and_corners() {
+    let mut deviations = Vec::new();
+    for level in 0..=2 {
+        let mut a = app();
+        a.apply(Act::Smoothing(level));
+        let mut trace = |p: [Pos2; 3]| {
+            let f = a.frame.unwrap();
+            let sample = |i: usize| {
+                let screen = f.screen(p[i]);
+                contact(screen.x, screen.y, true)
+            };
+            a.down(1, sample(0));
+            a.motion(1, sample(1));
+            a.up(1, sample(2), false);
+            let points = &a.lib.page().strokes.last().unwrap().points;
+            assert!(points[0].pos().distance(p[0]) < 0.001);
+            assert!(points[2].pos().distance(p[2]) < 0.001);
+            points[1].pos().distance(p[1])
+        };
+        deviations.push(trace([pos2(50., 70.), pos2(53., 71.), pos2(56., 70.)]));
+        assert!(trace([pos2(50., 70.), pos2(53., 70.), pos2(51., 73.)]) < 0.001);
+    }
+    assert!(deviations[0] < 0.001 && deviations[1] > 0.1 && deviations[2] > deviations[1]);
+}
+
+#[test]
+fn pressure_toggle_and_preferences_survive_restart() {
+    let mut a = app();
+    a.apply(Act::Pressure);
+    a.apply(Act::Smoothing(2));
+    let path = std::env::temp_dir().join(format!("cuaderno-pen-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    store::save_pen(&path, a.pen).unwrap();
+    assert!(store::load_pen(&path) == a.pen);
+    std::fs::write(path.join("pen"), [255]).unwrap();
+    assert!(store::load_pen(&path) == Pen::default());
+    std::fs::remove_dir_all(path).unwrap();
+    draw(&mut a);
+    assert!(a.lib.page().strokes[0].points.iter().all(|p| p.force == 1.));
+    a.apply(Act::Pressure);
+    let mut pen = contact(110., 120., true);
+    pen.force = 0.1;
+    a.down(2, pen);
+    a.up(2, contact(120., 130., true), false);
+    let points = &a.lib.page().strokes[1].points;
+    assert!(points[0].force < points[1].force);
+}
+
+#[test]
+fn export_snapshot_and_page_choice() {
+    let mut a = app();
+    draw(&mut a);
+    a.apply(Act::Duplicate);
+    a.lib.edit_book().name = "../Curso: física".into();
+    a.lib.edit_page().paper.pattern = 3;
+    a.apply(Act::Export);
+    a.apply(Act::Background);
+    a.apply(Act::Pdf(false));
+    a.apply(Act::Pdf(true));
+    let job = a.export.take().unwrap();
+    assert!(!job.name.contains('/') && !job.name.contains(':') && job.name.ends_with("p2"));
+    assert_eq!(job.pages.len(), 1);
+    a.lib.edit_page().strokes.clear();
+    assert_eq!(job.pages[0].strokes.len(), 1);
+    let mut bytes = Vec::new();
+    job.write(&mut bytes).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("/Count 1") && !text.contains(" re f"));
+    assert!(job.write(std::io::Cursor::new([0u8; 40])).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn export_all_papers_with_cross_references() {
+    let mut a = app();
+    let book = a.lib.edit_book();
+    book.pages.clear();
+    for size in 0..3 {
+        for wide in [false, true] {
+            for pattern in 0..4 {
+                let mut page = Page::new(Paper {
+                    size,
+                    pattern,
+                    wide,
+                });
+                if size == 0 && !wide {
+                    trigonometry(Arc::make_mut(&mut page));
+                }
+                book.pages.push(page);
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    pdf::Document::new(book, true, true)
+        .write(&mut bytes)
+        .unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.4") && bytes.ends_with(b"%%EOF\n"));
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("/Count 24") && text.contains("/HL gs"));
+    let offset = text
+        .split("startxref\n")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let xref = std::str::from_utf8(&bytes[offset..]).unwrap();
+    assert!(xref.starts_with("xref\n0 75\n"));
+    for (index, line) in xref.lines().skip(3).take(74).enumerate() {
+        let pos = line[..10].parse::<usize>().unwrap();
+        assert!(bytes[pos..].starts_with(format!("{} 0 obj\n", index + 1).as_bytes()));
+    }
+    std::fs::create_dir_all("target").unwrap();
+    std::fs::write("target/papers.pdf", bytes).unwrap();
+}
+
+#[test]
+fn export_and_pen_controls_in_short_windows() {
+    let ctx = ui::context();
+    for (w, h) in [(320., 510.), (570., 300.), (800., 345.), (1280., 740.)] {
+        let mut a = app();
+        for act in [
+            Act::Style,
+            Act::Smoothing(2),
+            Act::Pressure,
+            Act::Close,
+            Act::Settings,
+            Act::Export,
+            Act::Background,
+            Act::Pdf(true),
+        ] {
+            render(&mut a, &ctx, w, h);
+            let hit = |app: &App| {
+                app.hits
+                    .iter()
+                    .find(|(r, v)| *v == act && r.height() >= 35.)
+                    .map(|(r, _)| r.center())
+            };
+            if hit(&a).is_none() {
+                a.scroll = a.max_scroll;
+                render(&mut a, &ctx, w, h);
+            }
+            let p = hit(&a).unwrap_or_else(|| panic!("{act:?} {w}x{h}"));
+            let c = contact(p.x, p.y, false);
+            a.down(1, c);
+            a.up(1, c, false);
+        }
+        assert_eq!(a.pen.smooth, 2);
+        assert!(!a.pen.pressure);
+        assert!(a.exporting && !a.export.as_ref().unwrap().background);
+    }
 }
