@@ -326,6 +326,7 @@ fn capture() {
     a.open(2);
     a.apply(Act::Add);
     a.saved = a.rev;
+    trigonometry(a.lib.edit_page());
     snapshot(&mut a, "editor", 720, 1360);
     a.apply(Act::Paper);
     a.paper.wide = true;
@@ -338,4 +339,175 @@ fn capture() {
     api.destroy_context(display, glctx).unwrap();
     api.destroy_surface(display, surface).unwrap();
     api.terminate(display).unwrap();
+}
+
+#[test]
+fn transfer_preserves_last_page_and_is_reversible() {
+    let mut a = app();
+    draw(&mut a);
+    a.apply(Act::New);
+    a.apply(Act::Create);
+    a.open(0);
+    a.apply(Act::SendTo(1));
+    assert_eq!(a.lib.current, 1);
+    assert_eq!(a.lib.page().strokes.len(), 1);
+    assert_eq!(a.lib.books[0].pages.len(), 1);
+    assert!(a.lib.books[0].pages[0].strokes.is_empty());
+    a.apply(Act::Undo);
+    assert_eq!(a.lib.current, 0);
+    assert_eq!(a.lib.page().strokes.len(), 1);
+    assert_eq!(a.lib.books[1].pages.len(), 1);
+}
+#[test]
+fn save_queue_drains_on_close_and_reports_io_errors() {
+    let dir = std::env::temp_dir().join(format!("cuaderno-worker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut a = app();
+    {
+        let writer = store::Writer::new(dir.clone(), false);
+        for rev in 1..=30 {
+            draw(&mut a);
+            writer.submit(rev, &a.lib);
+        }
+    }
+    let (lib, backup) = store::load(&dir).unwrap();
+    assert!(!backup);
+    assert_eq!(lib.page().strokes.len(), 30);
+    let invalid = store::Writer::new(dir.join("library"), false);
+    invalid.submit(31, &lib);
+    assert_eq!(
+        invalid
+            .results
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap(),
+        (31, false)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+// Synthetic pressure samples for the visual regression test. No pages are
+// installed with the app. Coordinates are millimetres on the selected paper.
+#[cfg(target_os = "linux")]
+fn trigonometry(page: &mut Page) {
+    let mut trace = |pairs: &[(f32, f32)], color: usize, width: f32, marker: bool| {
+        let points = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| Point {
+                x,
+                y,
+                force: 1. + 0.08 * (i as f32 * 0.45).sin(),
+            })
+            .collect();
+        page.strokes.push(Arc::new(Ink {
+            points,
+            color,
+            width,
+            marker,
+        }));
+    };
+    trace(&[(22., 34.), (105., 33.)], 1, 10., true);
+    // y = sin(x)
+    for line in [
+        &[
+            (24., 24.),
+            (26., 33.),
+            (29., 34.),
+            (34., 24.),
+            (30., 39.),
+            (27., 44.),
+            (23., 42.),
+        ][..],
+        &[(40., 28.), (52., 27.)],
+        &[(40., 33.), (52., 32.)],
+        &[
+            (69., 25.),
+            (65., 24.),
+            (60., 26.),
+            (60., 28.),
+            (67., 31.),
+            (66., 34.),
+            (59., 35.),
+        ],
+        &[(74., 25.), (72., 35.)],
+        &[(75., 20.)],
+        &[
+            (79., 25.),
+            (78., 35.),
+            (80., 28.),
+            (85., 25.),
+            (87., 26.),
+            (86., 34.),
+        ],
+        &[(97., 18.), (93., 23.), (91., 30.), (92., 37.), (94., 41.)],
+        &[(99., 25.), (108., 35.)],
+        &[(108., 24.), (99., 35.)],
+        &[
+            (114., 18.),
+            (116., 24.),
+            (116., 32.),
+            (114., 37.),
+            (110., 42.),
+        ],
+    ] {
+        trace(line, 0, 1.35, false);
+    }
+    trace(
+        &[
+            (15., 95.),
+            (194., 95.),
+            (189., 92.),
+            (194., 95.),
+            (189., 98.),
+        ],
+        0,
+        0.85,
+        false,
+    );
+    trace(
+        &[(25., 137.), (25., 53.), (22., 58.), (25., 53.), (28., 58.)],
+        0,
+        0.85,
+        false,
+    );
+    for i in 1..5 {
+        let x = 25. + 40. * i as f32;
+        trace(&[(x, 92.), (x, 98.)], 0, 0.9, false);
+    }
+    let wave: Vec<_> = (0..=300)
+        .map(|i| {
+            let v = i as f32 / 300.;
+            (
+                25. + 160. * v,
+                95. - 30. * (v * std::f32::consts::TAU).sin(),
+            )
+        })
+        .collect();
+    trace(&wave, 1, 1.4, false);
+    for x in [65., 145.] {
+        let y = if x == 65. { 65. } else { 125. };
+        trace(&[(x, y)], 2, 3.3, false);
+        for j in 0..6 {
+            let dy = (95. - y) / 6.;
+            trace(
+                &[(x, y + j as f32 * dy), (x, y + (j as f32 + 0.5) * dy)],
+                2,
+                0.75,
+                false,
+            );
+        }
+    }
+    trace(&[(35., 209.), (175., 209.)], 0, 0.8, false);
+    trace(&[(105., 155.), (105., 266.)], 0, 0.8, false);
+    let circle: Vec<_> = (0..=220)
+        .map(|i| {
+            let t = i as f32 * std::f32::consts::TAU / 220.;
+            (105. + 50. * t.cos(), 209. + 50. * t.sin())
+        })
+        .collect();
+    trace(&circle, 3, 1.2, false);
+    trace(&[(105., 209.), (145., 179.)], 1, 1.4, false);
+    trace(&[(145., 179.), (145., 209.)], 2, 1.5, false);
+    trace(&[(139., 209.), (139., 203.), (145., 203.)], 0, 0.7, false);
+    trace(&[(126., 209.), (125., 203.), (122., 197.)], 1, 0.9, false);
+    trace(&[(145., 179.)], 1, 3.5, false);
 }

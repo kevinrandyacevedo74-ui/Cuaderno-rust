@@ -54,7 +54,10 @@ fn save(dir: &Path, data: &Library, recovered: bool) -> io::Result<()> {
         if next.try_exists()? {
             fs::remove_file(&next)?
         }
-        fs::hard_link(&dest, &next)?;
+        if fs::hard_link(&dest, &next).is_err() {
+            fs::copy(&dest, &next)?;
+            File::open(&next)?.sync_all()?;
+        }
         fs::rename(next, dir.join("previous"))?;
     }
     fs::rename(tmp, dest)?;

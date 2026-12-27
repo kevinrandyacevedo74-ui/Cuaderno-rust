@@ -178,6 +178,30 @@ impl App {
         };
         fill(&u.p, rect(0., 0., w, h), 0, BG);
         self.frame = None;
+        if self.damaged {
+            center(
+                &u.p,
+                pos2(w / 2., h / 2. - 25.),
+                "No se pudo leer la biblioteca",
+                18.,
+                RED,
+            );
+            center(
+                &u.p,
+                pos2(w / 2., h / 2. + 5.),
+                "Los archivos se conservaron intactos.",
+                14.,
+                SUB,
+            );
+            center(
+                &u.p,
+                pos2(w / 2., h / 2. + 30.),
+                "Reinicia la aplicación para reintentar.",
+                14.,
+                SUB,
+            );
+            return;
+        }
         let status = u.p.clone();
         self.max_scroll = 0.;
         match self.screen {
@@ -185,6 +209,7 @@ impl App {
             Screen::Editor => self.editor_ui(&mut u),
             Screen::New | Screen::Paper | Screen::Rename => self.form(&mut u),
             Screen::Pages => self.pages(&mut u),
+            Screen::Transfer => self.transfer(&mut u),
             _ => self.options(&mut u),
         }
         self.scroll = self.scroll.min(self.max_scroll);
@@ -397,67 +422,93 @@ impl App {
             let display = if self.title.is_empty() {
                 hint
             } else {
-                format!("{}│", self.title)
+                if self.keyboard {
+                    format!("{}│", self.title)
+                } else {
+                    self.title.clone()
+                }
             };
             let text = p.layout_no_wrap(
                 display,
                 FontId::proportional(17.),
                 if self.title.is_empty() { SUB } else { TEXT },
             );
-            p.with_clip_rect(field.shrink(8.)).galley(
-                pos2((x + 12.).min(x + w - 10. - text.size().x), y + 11.),
+            if new {
+                u.hit(field, Keyboard);
+                center(
+                    &p,
+                    field.right_center() - vec2(22., 0.),
+                    if self.keyboard {
+                        icon::CARET_UP
+                    } else {
+                        icon::KEYBOARD
+                    },
+                    21.,
+                    GREEN,
+                );
+            }
+            let mut inner = field.shrink(8.);
+            if new {
+                inner.max.x -= 34.;
+            }
+            p.with_clip_rect(inner).galley(
+                pos2((x + 12.).min(inner.right() - text.size().x), y + 11.),
                 text,
                 TEXT,
             );
             y += 50.;
-            let kh = if u.h < 670. { 35. } else { 42. };
-            for row in [
-                "1234567890",
-                "qwertyuiop",
-                "asdfghjklñ",
-                "zxcvbnm.-",
-                "áéíóúü",
-            ] {
-                let step = w / 10.;
-                let start = x + (w - step * row.chars().count() as f32) * 0.5;
-                for (i, key) in row.chars().enumerate() {
-                    let c = if self.uppercase {
-                        key.to_uppercase().next().unwrap()
-                    } else {
-                        key
-                    };
-                    let r = rect(start + step * i as f32, y, step, kh);
-                    fill(
-                        &p,
-                        r.shrink(1.5),
-                        6,
-                        if u.pressed == Some(Key(c)) {
-                            MINT
+            if self.keyboard {
+                let kh = if u.h < 670. { 35. } else { 42. };
+                for row in [
+                    "1234567890",
+                    "qwertyuiop",
+                    "asdfghjklñ",
+                    "zxcvbnm.-",
+                    "áéíóúü",
+                ] {
+                    let step = w / 10.;
+                    let start = x + (w - step * row.chars().count() as f32) * 0.5;
+                    for (i, key) in row.chars().enumerate() {
+                        let c = if self.uppercase {
+                            key.to_uppercase().next().unwrap()
                         } else {
-                            WHITE
-                        },
-                    );
-                    center(&p, r.center(), &c.to_string(), 16., TEXT);
-                    u.hit(r, Key(c));
+                            key
+                        };
+                        let r = rect(start + step * i as f32, y, step, kh);
+                        fill(
+                            &p,
+                            r.shrink(1.5),
+                            6,
+                            if u.pressed == Some(Key(c)) {
+                                MINT
+                            } else {
+                                WHITE
+                            },
+                        );
+                        center(&p, r.center(), &c.to_string(), 16., TEXT);
+                        u.hit(r, Key(c));
+                    }
+                    if row.starts_with('á') {
+                        u.icon(
+                            rect(x, y, step * 2., kh),
+                            Shift,
+                            icon::ARROW_FAT_UP,
+                            self.uppercase,
+                        );
+                        u.icon(
+                            rect(x + w - step * 2., y, step * 2., kh),
+                            Backspace,
+                            icon::BACKSPACE,
+                            false,
+                        );
+                    }
+                    y += kh;
                 }
-                if row.starts_with('á') {
-                    u.icon(
-                        rect(x, y, step * 2., kh),
-                        Shift,
-                        icon::ARROW_FAT_UP,
-                        self.uppercase,
-                    );
-                    u.icon(
-                        rect(x + w - step * 2., y, step * 2., kh),
-                        Backspace,
-                        icon::BACKSPACE,
-                        false,
-                    );
-                }
-                y += kh;
+                u.button(rect(x, y, w, kh + 3.), Key(' '), "Espacio", false);
+                y += kh + 12.;
+            } else {
+                y += 14.;
             }
-            u.button(rect(x, y, w, kh + 3.), Key(' '), "Espacio", false);
-            y += kh + 12.;
         }
         if new {
             label(&p, pos2(x + 3., y + 9.), "Portada", 14., SUB);
@@ -639,6 +690,34 @@ impl App {
         }
         self.max_scroll = (y + self.scroll + 345. - u.h).max(0.);
     }
+    fn transfer(&mut self, u: &mut Panel) {
+        u.head("Mover página", None);
+        u.clip(56., 0.);
+        let w = (u.w - 32.).min(510.);
+        let x = (u.w - w) / 2.;
+        let mut y = 84. - self.scroll;
+        label(&u.p, pos2(x, y), "Elige el cuaderno de destino", 16., SUB);
+        y += 25.;
+        for (i, b) in self.lib.books.iter().enumerate() {
+            if i == self.lib.current {
+                continue;
+            }
+            let r = rect(x, y, w, 60.);
+            fill(&u.p, r, 10, WHITE);
+            fill(&u.p, rect(x + 12., y + 11., 29., 38.), 4, COVERS[b.cover]);
+            fit(&u.p, pos2(x + 55., y + 30.), w - 93., &b.name, 17., TEXT);
+            center(
+                &u.p,
+                r.right_center() - vec2(20., 0.),
+                icon::CARET_RIGHT,
+                20.,
+                SUB,
+            );
+            u.hit(r, Act::SendTo(i));
+            y += 68.;
+        }
+        self.max_scroll = (y + self.scroll + 15. - u.h).max(0.);
+    }
     fn pages(&mut self, u: &mut Panel) {
         use Act::*;
         u.head("Páginas", Some((Add, "+ Añadir")));
@@ -647,7 +726,17 @@ impl App {
         let b = self.lib.book();
         let cols = (w / 135.).floor().max(2.) as usize;
         let step = w / cols as f32;
-        let top = 129.;
+        let top = if self.lib.books.len() > 1 {
+            u.button(
+                rect(x, 128., w, 44.),
+                Transfer,
+                "Mover a otro cuaderno",
+                false,
+            );
+            176.
+        } else {
+            129.
+        };
         let p = u.p.clone();
         center(
             &p,
@@ -720,7 +809,7 @@ impl App {
 impl App {
     fn editor_ui(&mut self, u: &mut Panel) {
         let (w, h) = (u.w, u.h);
-        let compact = w >= 635. && h < 500.;
+        let compact = w >= 550. && h < 500.;
         let top = if compact { 52. } else { 104. };
         let p = u.p.clone();
         let bottom = h - 48.;
@@ -746,6 +835,15 @@ impl App {
         fill(&q, f.sheet, 2, WHITE);
         let q = q.with_clip_rect(f.sheet);
         paper(&q, f.sheet, page.paper.pattern, f.scale, false);
+        let ppp = p.ctx().pixels_per_point();
+        if self.cache.sheet != Some((f.sheet, ppp)) {
+            self.cache = InkCache {
+                sheet: Some((f.sheet, ppp)),
+                ..Default::default()
+            };
+        }
+        self.cache.items.truncate(page.strokes.len());
+        self.cache.items.resize_with(page.strokes.len(), || None);
         for marker in [true, false] {
             for (i, s) in page.strokes.iter().enumerate() {
                 if s.marker != marker
@@ -757,7 +855,32 @@ impl App {
                     Some(Gesture::Move(_, _, v)) if self.selected.contains(&i) => *v,
                     _ => Vec2::ZERO,
                 };
-                stroke(&q, &f, s, offset);
+                if offset != Vec2::ZERO || matches!(self.gesture, Some(Gesture::Pinch(..))) {
+                    stroke(&q, &f, s, offset);
+                } else {
+                    let entry = &mut self.cache.items[i];
+                    if entry
+                        .as_ref()
+                        .is_none_or(|item| !Arc::ptr_eq(&item.source, s))
+                    {
+                        let shapes = geometry(&f, s, Vec2::ZERO, ppp);
+                        let bounds = shapes.iter().fold(Rect::NOTHING, |r, shape| {
+                            r.union(shape.visual_bounding_rect())
+                        });
+                        *entry = Some(CachedInk {
+                            source: s.clone(),
+                            shapes,
+                            bounds,
+                        });
+                    }
+                    if let Some(item) = entry
+                        && item.bounds.intersects(q.clip_rect())
+                    {
+                        for shape in &item.shapes {
+                            q.add(shape.clone());
+                        }
+                    }
+                }
             }
             if let Some(Gesture::Draw(_, ink)) = &self.gesture
                 && ink.marker == marker
@@ -975,8 +1098,25 @@ fn paper(p: &Painter, r: Rect, pattern: usize, scale: f32, preview: bool) {
         }
     }
 }
-// One triangle strip per stroke. Width follows the pressure samples.
+// The current page reuses its meshes while drawing. Editing a stroke
+// replaces its Arc, invalidating only that entry. No GPU data is serialized.
+#[derive(Default)]
+pub(super) struct InkCache {
+    sheet: Option<(Rect, f32)>,
+    items: Vec<Option<CachedInk>>,
+}
+struct CachedInk {
+    source: Arc<Ink>,
+    shapes: Vec<Shape>,
+    bounds: Rect,
+}
 fn stroke(p: &Painter, f: &Frame, s: &Ink, offset: Vec2) {
+    for shape in geometry(f, s, offset, p.ctx().pixels_per_point()) {
+        p.add(shape);
+    }
+}
+// One triangle strip per stroke. Width follows the pressure samples.
+fn geometry(f: &Frame, s: &Ink, offset: Vec2, ppp: f32) -> Vec<Shape> {
     let color = if s.marker {
         MARKERS[s.color].gamma_multiply(0.60)
     } else {
@@ -987,8 +1127,7 @@ fn stroke(p: &Painter, f: &Frame, s: &Ink, offset: Vec2) {
         |pt: &Point| (s.width * f.scale * 0.5 * if s.marker { 1. } else { pt.force }).max(0.46);
     let first = &s.points[0];
     if s.points.len() == 1 {
-        p.circle_filled(pos(first), radius(first), color);
-        return;
+        return vec![Shape::circle_filled(pos(first), radius(first), color)];
     }
     let mut mesh = egui::Mesh::default();
     let mut prev = Vec2::Y;
@@ -1004,7 +1143,7 @@ fn stroke(p: &Painter, f: &Frame, s: &Ink, offset: Vec2) {
         };
         prev = normal;
         let r = radius(pt);
-        let aa = 0.5 / p.ctx().pixels_per_point();
+        let aa = 0.5 / ppp;
         for (d, c) in [
             (-r - aa, C::TRANSPARENT),
             (-(r - aa).max(0.), color),
@@ -1021,10 +1160,11 @@ fn stroke(p: &Painter, f: &Frame, s: &Ink, offset: Vec2) {
             }
         }
     }
-    p.add(Shape::mesh(mesh));
+    let mut shapes = vec![Shape::mesh(mesh)];
     if !s.marker {
         for pt in [first, s.points.last().unwrap()] {
-            p.circle_filled(pos(pt), radius(pt), color);
+            shapes.push(Shape::circle_filled(pos(pt), radius(pt), color));
         }
     }
+    shapes
 }

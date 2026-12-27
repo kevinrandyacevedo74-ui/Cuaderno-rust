@@ -216,7 +216,7 @@ fn android_main(app: AndroidApp) {
     let (lib, recovered) = result.unwrap_or_default();
     let mut state = App::with_library(lib);
     state.recovered = recovered;
-    state.failed = blocked;
+    state.damaged = blocked;
     let writer = store::Writer::new(dir, recovered);
     let mut viewport = Viewport {
         scale: 1.,
@@ -224,8 +224,9 @@ fn android_main(app: AndroidApp) {
     };
     let mut display: Option<Display> = None;
     let (mut redraw, mut quit, mut submitted, mut active) = (false, false, 0, false);
+    let mut reported = 0;
     while !quit {
-        let pending = submitted > state.saved && !state.failed;
+        let pending = submitted > reported;
         let timeout = if redraw && active {
             Some(Duration::ZERO)
         } else if pending {
@@ -294,6 +295,7 @@ fn android_main(app: AndroidApp) {
             submitted = state.rev;
         }
         for (rev, ok) in writer.results.try_iter() {
+            reported = rev;
             if ok {
                 state.saved = rev;
             }

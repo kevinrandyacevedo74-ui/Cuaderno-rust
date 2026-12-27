@@ -30,6 +30,8 @@ fn main() {
         .args([
             "--manifest",
             "android/AndroidManifest.xml",
+            "-A",
+            "android/assets",
             "-o",
             "target/apk/base.apk",
             "target/apk/res.zip",

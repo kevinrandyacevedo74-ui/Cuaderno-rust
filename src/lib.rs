@@ -27,6 +27,7 @@ enum Screen {
     Rename,
     Paper,
     Pages,
+    Transfer,
     Delete,
     Style,
     Settings,
@@ -41,6 +42,7 @@ enum Act {
     Create,
     Rename,
     Key(char),
+    Keyboard,
     Backspace,
     Shift,
     Size(usize),
@@ -49,8 +51,10 @@ enum Act {
     Cover(usize),
     Paper,
     Pages,
+    Transfer,
     Style,
     Settings,
+    SendTo(usize),
     Go(usize),
     Add,
     Duplicate,
@@ -98,7 +102,10 @@ struct App {
     paper: Paper,
     title: String,
     cover: usize,
+    keyboard: bool,
     uppercase: bool,
+    cache: ui::InkCache,
+    damaged: bool,
     rev: u64,
     saved: u64,
     failed: bool,
@@ -133,10 +140,10 @@ impl App {
     }
     fn dirty(&mut self) {
         self.rev += 1;
-        self.failed = false;
     }
     fn reset_view(&mut self) {
         self.view = View::default();
+        self.cache = ui::InkCache::default();
         self.selected.clear();
     }
     fn show(&mut self, screen: Screen) {
@@ -172,7 +179,7 @@ impl App {
             Screen::Library => return false,
             Screen::Editor if !self.selected.is_empty() => self.selected.clear(),
             Screen::Editor | Screen::New => self.show(Screen::Library),
-            Screen::Delete => self.show(Screen::Pages),
+            Screen::Transfer | Screen::Delete => self.show(Screen::Pages),
             _ => self.editor(),
         }
         true
@@ -191,6 +198,7 @@ impl App {
             Open(i) => self.open(i),
             New => {
                 self.title.clear();
+                self.keyboard = false;
                 self.uppercase = true;
                 self.paper = model::Paper::default();
                 self.cover = self.lib.books.len() % 6;
@@ -213,6 +221,7 @@ impl App {
                 }
             }
             Rename => {
+                self.keyboard = true;
                 self.title = self.lib.book().name.clone();
                 self.uppercase = false;
                 self.show(Screen::Rename);
@@ -222,6 +231,10 @@ impl App {
                     self.title.push(c);
                     self.uppercase = false;
                 }
+            }
+            Keyboard => {
+                self.keyboard = !self.keyboard;
+                self.scroll = 0.;
             }
             Shift => self.uppercase = !self.uppercase,
             Backspace => {
@@ -279,7 +292,13 @@ impl App {
                 self.show(Screen::Paper);
             }
             Pages => self.show(Screen::Pages),
-            Style => self.show(Screen::Style),
+            Style => {
+                if self.tool != self::Tool::Marker {
+                    self.tool = self::Tool::Pen;
+                }
+                self.selected.clear();
+                self.show(Screen::Style)
+            }
             Settings => self.show(Screen::Settings),
             Go(i) => self.go(i),
             Add | Duplicate => {
@@ -309,7 +328,8 @@ impl App {
                 }
             }
             Delete => self.show(Screen::Delete),
-            Confirm => {
+            Transfer => self.show(Screen::Transfer),
+            Confirm | SendTo(_) => {
                 self.change();
                 let b = self.lib.edit_book();
                 let p = b.pages.remove(b.index);
@@ -317,6 +337,12 @@ impl App {
                     b.pages.push(Page::new(p.paper));
                 }
                 b.index = b.index.min(b.pages.len() - 1);
+                if let SendTo(to) = act {
+                    self.lib.current = to;
+                    let destination = self.lib.edit_book();
+                    destination.index = destination.pages.len();
+                    destination.pages.push(p);
+                }
                 self.reset_view();
                 self.editor();
             }
