@@ -1,6 +1,6 @@
-# 05 · Desarrollo de Cuaderno 0.1.0
+# 05 · Desarrollo de Cuaderno 0.2.0
 
-[Inicio](../README.md) · [Pruebas](06-pruebas.md)
+[Inicio](../README.md) · [Pruebas](07-version-0.2.0.md)
 
 ## Construcción reproducible desde el código fuente
 
@@ -39,10 +39,10 @@ target/package
 unset CUADERNO_PASSWORD
 ```
 
-El ejecutable de empaquetado escrito en Rust compila las tres arquitecturas con Cargo y el archivo de bloqueo, enlaza los recursos con aapt2, incluye las bibliotecas nativas sin comprimir, alinea las bibliotecas a 16 KiB y verifica la firma y la alineación. El resultado es `target/Cuaderno-0.1.0.apk`. Una clave de prueba diferente no permite actualizar el APK público. Para probar firmas alternativas utiliza otro dispositivo o emulador sin datos importantes.
+El ejecutable de empaquetado escrito en Rust compila las tres arquitecturas con Cargo y el archivo de bloqueo, enlaza los recursos con aapt2, incluye las bibliotecas nativas sin comprimir, alinea las bibliotecas a 16 KiB y verifica la firma y la alineación. El resultado es `target/Cuaderno-0.2.0.apk`. Una clave de prueba diferente no permite actualizar el APK público. Para probar firmas alternativas utiliza otro dispositivo o emulador sin datos importantes.
 
 ```bash
-adb install -r target/Cuaderno-0.1.0.apk
+adb install -r target/Cuaderno-0.2.0.apk
 adb shell am start -n io.github.kevinrandyacevedo74.cuaderno/android.app.NativeActivity
 ```
 
@@ -52,6 +52,8 @@ adb shell am start -n io.github.kevinrandyacevedo74.cuaderno/android.app.NativeA
 | --- | --- |
 | [android.rs](../src/android.rs) | Actividad nativa, superficie EGL, OpenGL ES 3, escala, área de contenido, cola de entrada y ciclo de vida. |
 | [input.rs](../src/input.rs) | Contactos por identificador, prioridad del lápiz, cancelación, goma, lazo, zoom y desplazamiento. |
+| [pdf.rs](../src/pdf.rs) | Escritura secuencial de páginas vectoriales en PDF 1.4, tamaños físicos, plantillas y tinta. |
+| [downloads.rs](../src/android/downloads.rs) | Puente JNI desde Rust a las API de Android para publicar archivos en Descargas. |
 | [model.rs](../src/model.rs) | Cuadernos, páginas, papel en milímetros, puntos con presión y geometría de selección. |
 | [lib.rs](../src/lib.rs) | Operaciones de edición, navegación e historial de hasta 60 acciones por sesión de cuaderno. |
 | [ui.rs](../src/ui.rs) | Interfaz, disposición por tamaño, caché de trazos, ancho variable y fondos generados. |
@@ -68,3 +70,11 @@ adb shell am start -n io.github.kevinrandyacevedo74.cuaderno/android.app.NativeA
 Esta estrategia simplifica la primera versión y reescribe la biblioteca completa. Conviene medir la amplificación de escritura, la memoria y el tiempo de apertura en bibliotecas extensas antes de ampliar el formato. Está pendiente evaluar un almacén por páginas y una copia editable exportable. La versión 1 limita la serialización a 512 MiB, sin garantía de que todos los dispositivos puedan abrir una biblioteca de ese tamaño.
 
 **Interfaz y teclado.** Los controles y un teclado compacto para títulos en español se dibujan en Rust. No hay integración completa con el teclado del sistema ni con TalkBack. Las imágenes del README son pruebas del renderizador, sin inyección de datos de ejemplo en la aplicación distribuida.
+
+## Cambios en la 0.2.0
+
+**Entrada y ajustes.** Si Android envía eventos de proximidad del lápiz, el editor cancela la operación táctil provisional sobre la hoja y evita iniciar otra durante un máximo de 220 ms desde la última señal. La salida de la punta levanta esa protección. Esta ventana acotada evita bloquear el dedo si el controlador omite la salida. La pluma suaviza únicamente el punto anterior, en tiempo constante por muestra. El filtro respeta el primer y el último punto, los giros de 90° o más y los trazos de resaltador. El ajuste Suave limita cada desplazamiento a 0,12 mm e Intenso a 0,32 mm. Las preferencias de suavizado y presión se guardan en un archivo independiente de dos bytes en el directorio privado. La biblioteca conserva su cabecera y estructura.
+
+**Exportador.** La interfaz toma una instantánea de las páginas mediante referencias compartidas. Un hilo independiente escribe el PDF directamente al archivo, sin rasterizar el cuaderno. La conversión es de 72 puntos por 25,4 mm. Cada hoja tiene su propia caja de página. La transparencia del resaltador se aplica antes de pintar la pluma. El ancho de la pluma se aproxima con la presión media de cada segmento. La escritura utiliza longitudes indirectas para los flujos y conserva los desplazamientos de los objetos para la tabla de referencias cruzadas.
+
+**Destino.** Desde API 29 se crea una entrada pendiente en MediaStore.Downloads, se escribe mediante un descriptor de archivo y se publica al terminar. Si la escritura falla se intenta eliminar la entrada incompleta. En API 26–28 se utiliza la carpeta pública de descargas con el permiso de escritura limitado a esas versiones. El título se sanea y se añade una marca de tiempo para distinguir las copias. No se envían archivos a la red.
