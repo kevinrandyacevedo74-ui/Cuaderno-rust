@@ -1,0 +1,15 @@
+name: Pruebas de Cuaderno
+on:
+  push:
+    branches: [version-0.3.0]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.91.1 --profile minimal --target aarch64-linux-android
+      - run: cargo +1.91.1 test --locked --lib
+      - run: cargo +1.91.1 check --locked --lib --target aarch64-linux-android
