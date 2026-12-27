@@ -23,6 +23,25 @@ Se ejecutaron las pruebas de Rust en Linux y una prueba de representación con E
 
 Las pruebas de almacenamiento usan el sistema de archivos del entorno de compilación. Una ruta inválida comprueba la señal de error, pero no equivale a llenar la memoria de un teléfono.
 
+## Validación del APK
+
+Se verificó el archivo `Cuaderno-0.1.0.apk` con estas comprobaciones antes de publicarlo.
+
+- `aapt` confirmó el identificador `io.github.kevinrandyacevedo74.cuaderno`, el código de versión 1, las API 26 y 35, la actividad de inicio y el requisito de OpenGL ES 3.0.
+- Se comprobó la integridad del ZIP y se cotejaron las bibliotecas y los avisos de terceros con los archivos originales.
+- Las tres bibliotecas exportan `ANativeActivity_onCreate`. Se compararon los símbolos globales requeridos por cada una con las bibliotecas de enlace del NDK para API 26. No faltó ninguno.
+- Se verificaron la alineación de los segmentos ELF, la alineación de 16 KiB de las bibliotecas dentro del APK y las firmas APK v2 y v3.
+
+Para comprobar la descarga en Linux, coloca el APK y el archivo de suma de la misma versión en la misma carpeta y ejecuta `sha256sum -c Cuaderno-0.1.0.apk.sha256`.
+
+### Prueba de instalación en Android
+
+Se instaló el APK firmado mediante ADB en un emulador Android 8.0.0 x86-64 con pantalla de 540 × 960 píxeles. Android inició la actividad nativa y mostró la biblioteca vacía. La emulación se ejecutó sin aceleración de CPU. Durante el arranque aparecieron avisos de falta de respuesta del sistema Android. Este entorno permite comprobar el flujo de uso, pero sus tiempos no son representativos de un teléfono o una tableta.
+
+<p>
+  <img src="imagenes/android-inicio.png" width="260" alt="Biblioteca vacía al iniciar el APK en Android 8">
+</p>
+
 ## Dispositivos prioritarios
 
 | Familia | Qué falta por verificar |
