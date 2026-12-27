@@ -1,0 +1,129 @@
+// Only the worker serializes and synchronizes files. The render thread hands
+// over a copy-on-write snapshot and may replace a queued revision.
+use crate::model::Library;
+use bincode::Options;
+use std::{
+    fs::{self, File},
+    io::{self, BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+};
+const MAGIC: &[u8] = b"CUADERNO\x01";
+fn read(path: &Path) -> io::Result<Library> {
+    let mut input = BufReader::new(File::open(path)?);
+    let mut header = [0; 9];
+    input.read_exact(&mut header)?;
+    if header != MAGIC {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let lib: Library = bincode::options()
+        .with_limit(512 << 20)
+        .deserialize_from(&mut input)
+        .map_err(io::Error::other)?;
+    if !lib.valid() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(lib)
+}
+pub fn load(dir: &Path) -> io::Result<(Library, bool)> {
+    let file = dir.join("library");
+    let backup = dir.join("previous");
+    if !file.try_exists()? && !backup.try_exists()? {
+        return Ok((Library::default(), false));
+    }
+    match read(&file) {
+        Ok(data) => Ok((data, false)),
+        Err(_) => read(&backup).map(|data| (data, true)),
+    }
+}
+fn save(dir: &Path, data: &Library, recovered: bool) -> io::Result<()> {
+    let tmp = dir.join("pending");
+    let dest = dir.join("library");
+    let mut out = BufWriter::new(File::create(&tmp)?);
+    out.write_all(MAGIC)?;
+    bincode::options()
+        .with_limit(512 << 20)
+        .serialize_into(&mut out, data)
+        .map_err(io::Error::other)?;
+    out.flush()?;
+    out.get_ref().sync_all()?;
+    if !recovered && dest.try_exists()? {
+        // Keep the existing library in place until the atomic rename.
+        let next = dir.join("previous.tmp");
+        if next.try_exists()? {
+            fs::remove_file(&next)?
+        }
+        fs::hard_link(&dest, &next)?;
+        fs::rename(next, dir.join("previous"))?;
+    }
+    fs::rename(tmp, dest)?;
+    File::open(dir)?.sync_all()
+}
+pub struct Writer {
+    slot: Arc<Mutex<Option<(u64, Library)>>>,
+    wake: mpsc::SyncSender<()>,
+    pub results: mpsc::Receiver<(u64, bool)>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Writer {
+    pub fn new(dir: PathBuf, mut recovered: bool) -> Self {
+        let slot: Arc<Mutex<Option<(u64, Library)>>> = Arc::default();
+        let pending = slot.clone();
+        let (wake, rx) = mpsc::sync_channel(1);
+        let (tx, results) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            while rx.recv().is_ok() {
+                let next = pending.lock().unwrap().take();
+                if let Some((rev, data)) = next {
+                    let res = save(&dir, &data, recovered);
+                    if let Err(e) = &res {
+                        log::error!("Guardar: {e}")
+                    } else {
+                        recovered = false;
+                    }
+                    let _ = tx.send((rev, res.is_ok()));
+                }
+            }
+        });
+        Self {
+            slot,
+            wake,
+            results,
+            worker: Some(worker),
+        }
+    }
+    pub fn submit(&self, rev: u64, lib: &Library) {
+        *self.slot.lock().unwrap() = Some((rev, lib.clone()));
+        let _ = self.wake.try_send(());
+    }
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let (dummy, _) = mpsc::sync_channel(1);
+        self.wake = dummy;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn durable_and_recover() {
+        let dir = std::env::temp_dir().join(format!("cuaderno-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut data = Library::default();
+        data.create("Álgebra".into(), Default::default(), 1);
+        save(&dir, &data, false).unwrap();
+        data.edit_book().name = "Diseño".into();
+        save(&dir, &data, false).unwrap();
+        assert_eq!(load(&dir).unwrap().0.book().name, "Diseño");
+        fs::write(dir.join("library"), [0]).unwrap();
+        let (prev, recovered) = load(&dir).unwrap();
+        assert!(recovered);
+        assert_eq!(prev.book().name, "Álgebra");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

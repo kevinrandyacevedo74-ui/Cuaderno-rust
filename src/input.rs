@@ -1,0 +1,291 @@
+use super::*;
+use egui::vec2;
+use std::collections::BTreeSet;
+#[derive(Clone, Copy, Debug)]
+pub struct Contact {
+    pub p: Pos2,
+    pub stylus: bool,
+    pub rubber: bool,
+    pub force: f32,
+}
+pub enum Gesture {
+    Tap(i32, Pos2, f32, Option<Act>),
+    Draw(i32, Ink),
+    Erase(i32, Pos2, BTreeSet<usize>),
+    Loop(i32, Vec<Pos2>),
+    Move(i32, Pos2, Vec2),
+    Pinch(View, Pos2, f32),
+}
+impl Gesture {
+    fn owner(&self) -> Option<i32> {
+        match self {
+            Self::Tap(i, ..)
+            | Self::Draw(i, ..)
+            | Self::Erase(i, ..)
+            | Self::Loop(i, ..)
+            | Self::Move(i, ..) => Some(*i),
+            Self::Pinch(..) => None,
+        }
+    }
+}
+fn pressure(c: Contact) -> f32 {
+    if c.stylus && c.force > 0. && c.force.is_finite() {
+        0.48 + 0.88 * c.force.min(1.).sqrt()
+    } else {
+        1.
+    }
+}
+impl App {
+    pub fn cancel(&mut self) {
+        self.contacts.clear();
+        self.abort();
+    }
+    fn abort(&mut self) {
+        if let Some(Gesture::Pinch(view, ..)) = self.gesture.take() {
+            self.view = view;
+        }
+    }
+    fn pair(&self) -> (Pos2, f32) {
+        let mut it = self.contacts.values();
+        let a = it.next().unwrap().p;
+        let b = it.next().unwrap().p;
+        (a.lerp(b, 0.5), a.distance(b).max(1.))
+    }
+    fn action_at(&self, p: Pos2) -> Option<Act> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect.contains(p))
+            .map(|x| x.1)
+    }
+    pub fn down(&mut self, id: i32, c: Contact) {
+        let active_pen = self.contacts.values().any(|t| t.stylus);
+        self.contacts.insert(id, c);
+        if active_pen {
+            return;
+        }
+        if c.stylus {
+            self.abort();
+            self.update_frame();
+        } else if self.contacts.len() > 1 {
+            if self.contacts.len() == 2
+                && self
+                    .frame
+                    .is_some_and(|f| self.contacts.values().all(|t| f.canvas.contains(t.p)))
+            {
+                let (center, d) = self.pair();
+                self.gesture = Some(Gesture::Pinch(self.view, center, d));
+            } else {
+                self.abort();
+            }
+            return;
+        }
+        let action = self.action_at(c.p);
+        let Some(f) = self
+            .frame
+            .filter(|f| action.is_none() && f.canvas.contains(c.p))
+        else {
+            self.gesture = Some(Gesture::Tap(id, c.p, self.scroll, action));
+            return;
+        };
+        if (!c.stylus && self.lib.pen_only) || !f.sheet.contains(c.p) {
+            return;
+        }
+        let p = f.page(c.p);
+        let tool = if c.rubber { Tool::Eraser } else { self.tool };
+        self.gesture = Some(match tool {
+            Tool::Pen | Tool::Marker => {
+                let k = self.style_index();
+                let width = [[0.45, 0.85, 1.55, 2.5], [2.8, 5., 7., 10.]][k][self.widths[k]];
+                Gesture::Draw(
+                    id,
+                    Ink {
+                        marker: k == 1,
+                        color: self.colors[k],
+                        width,
+                        points: vec![Point {
+                            x: p.x,
+                            y: p.y,
+                            force: pressure(c),
+                        }],
+                    },
+                )
+            }
+            Tool::Eraser => Gesture::Erase(id, p, BTreeSet::new()),
+            Tool::Lasso => {
+                if self
+                    .selection_bounds()
+                    .is_some_and(|r| r.expand(10. / f.scale).contains(p))
+                {
+                    Gesture::Move(id, p, Vec2::ZERO)
+                } else {
+                    self.selected.clear();
+                    Gesture::Loop(id, vec![p])
+                }
+            }
+        });
+        if tool == Tool::Eraser {
+            self.motion(id, c)
+        }
+    }
+    pub fn motion(&mut self, id: i32, c: Contact) {
+        if !self.contacts.contains_key(&id) {
+            return;
+        }
+        self.contacts.insert(id, c);
+        if let Some(Gesture::Pinch(start, anchor, dist)) = self.gesture {
+            if self.contacts.len() != 2 {
+                return;
+            }
+            let (center, d) = self.pair();
+            if let Some(f) = self.frame {
+                let zoom = (start.zoom * d / dist).clamp(0.4, 8.);
+                self.view = View {
+                    zoom,
+                    pan: center
+                        - f.canvas.center()
+                        - (anchor - f.canvas.center() - start.pan) * (zoom / start.zoom),
+                };
+                self.update_frame();
+            }
+            return;
+        }
+        if self.gesture.as_ref().and_then(Gesture::owner) != Some(id) {
+            return;
+        }
+        if let Some(Gesture::Tap(_, start, origin, ref mut act)) = self.gesture {
+            if start.distance(c.p) > 9. {
+                *act = None;
+                self.scroll = (origin + start.y - c.p.y).clamp(0., self.max_scroll);
+            }
+            return;
+        }
+        let Some(f) = self.frame else { return };
+        let p = f.page(f.sheet.clamp(c.p));
+        let bounds = self.selection_bounds();
+        match &mut self.gesture {
+            Some(Gesture::Draw(_, ink)) => {
+                let prev = ink.points.last().unwrap();
+                if prev.pos().distance(p) * f.scale >= 0.22 {
+                    ink.points.push(Point {
+                        x: p.x,
+                        y: p.y,
+                        force: prev.force * 0.35 + pressure(c) * 0.65,
+                    });
+                }
+            }
+            Some(Gesture::Erase(_, last, hidden)) => {
+                for (i, s) in self.lib.page().strokes.iter().enumerate() {
+                    if !hidden.contains(&i) && s.intersects(*last, p, 9. / f.scale) {
+                        hidden.insert(i);
+                    }
+                }
+                *last = p;
+            }
+            Some(Gesture::Loop(_, path)) => {
+                if path.last().unwrap().distance(p) * f.scale > 1. {
+                    path.push(p);
+                }
+            }
+            Some(Gesture::Move(_, start, offset)) => {
+                if let Some(r) = bounds {
+                    let max = self.lib.page().paper.dims() - r.max.to_vec2();
+                    *offset = (p - *start).clamp(-r.min.to_vec2(), max.max(Vec2::ZERO));
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn selection_bounds(&self) -> Option<Rect> {
+        let mut bounds = Rect::NOTHING;
+        for &i in &self.selected {
+            for p in &self.lib.page().strokes[i].points {
+                bounds.extend_with(p.pos())
+            }
+        }
+        bounds
+            .is_positive()
+            .then_some(bounds)
+            .or_else(|| (!self.selected.is_empty()).then_some(bounds))
+    }
+    pub fn up(&mut self, id: i32, c: Contact, canceled: bool) {
+        if !canceled {
+            self.motion(id, c);
+        }
+        self.contacts.remove(&id);
+        if let Some(Gesture::Pinch(..)) = self.gesture {
+            if canceled {
+                self.abort();
+            } else {
+                self.gesture = None;
+            }
+            return;
+        }
+        if self.gesture.as_ref().and_then(Gesture::owner) != Some(id) {
+            return;
+        }
+        if canceled {
+            self.abort();
+            return;
+        }
+        match self.gesture.take().unwrap() {
+            Gesture::Tap(_, _, _, Some(a)) if self.action_at(c.p) == Some(a) => self.apply(a),
+            Gesture::Draw(_, ink) => {
+                self.change();
+                self.lib.edit_page().strokes.push(Arc::new(ink));
+            }
+            Gesture::Erase(_, _, hidden) if !hidden.is_empty() => {
+                self.selected.clear();
+                self.change();
+                let page = self.lib.edit_page();
+                for i in hidden.into_iter().rev() {
+                    page.strokes.remove(i);
+                }
+            }
+            Gesture::Loop(_, path) => {
+                self.selected = self
+                    .lib
+                    .page()
+                    .strokes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| {
+                        let n = s.points.iter().filter(|p| inside(p.pos(), &path)).count();
+                        (n * 2 >= s.points.len()).then_some(i)
+                    })
+                    .collect();
+            }
+            Gesture::Move(_, _, delta) if delta != Vec2::ZERO => {
+                self.change();
+                let page = self.lib.edit_page();
+                for &i in &self.selected {
+                    for p in &mut Arc::make_mut(&mut page.strokes[i]).points {
+                        p.x += delta.x;
+                        p.y += delta.y;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn update_frame(&mut self) {
+        let Some(f) = self.frame else { return };
+        let size = self.lib.page().paper.dims();
+        let canvas = f.canvas;
+        let fit = ((canvas.width() - 24.) / size.x)
+            .min((canvas.height() - 24.) / size.y)
+            .max(0.1);
+        if self.view.zoom == 0. {
+            self.view.zoom = 1.;
+        }
+        let scale = fit * self.view.zoom;
+        let extent = size * scale;
+        let limit = ((extent - canvas.size()) * 0.5 + vec2(14., 14.)).max(Vec2::ZERO);
+        self.view.pan = self.view.pan.clamp(-limit, limit);
+        self.frame = Some(Frame {
+            canvas,
+            sheet: Rect::from_center_size(canvas.center() + self.view.pan, extent),
+            scale,
+        });
+    }
+}

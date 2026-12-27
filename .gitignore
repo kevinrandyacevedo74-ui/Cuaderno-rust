@@ -1,0 +1,8 @@
+/target
+/dist
+*.keystore
+*.jks
+*.p12
+*.apk
+*.idsig
+.env
