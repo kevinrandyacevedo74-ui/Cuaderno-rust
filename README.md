@@ -1,8 +1,8 @@
 # Cuaderno para Android
 
-Aplicación de escritura a mano para teléfonos y tabletas, con código propio en Rust. Usa un lápiz activo o el dedo, organiza los apuntes por páginas y continúa sin conexión. El APK no solicita permisos de red, cámara, micrófono ni acceso general a los archivos del dispositivo.
+Aplicación de escritura a mano para teléfonos y tabletas, con código propio en Rust. Usa un lápiz activo o el dedo, organiza los apuntes por páginas y continúa sin conexión. Funciona sin cuenta ni servicios de Google y no solicita permisos de red, cámara o micrófono.
 
-**[Descargar el APK de Cuaderno 0.1.0](https://github.com/kevinrandyacevedo74-ui/Cuaderno-rust/raw/refs/tags/v0.1.0/releases/v0.1.0/Cuaderno-0.1.0.apk)** · [SHA-256](releases/v0.1.0/Cuaderno-0.1.0.apk.sha256) · [Versiones](https://github.com/kevinrandyacevedo74-ui/Cuaderno-rust/releases) · [Compilación](docs/05-desarrollo.md) · [Pruebas y compatibilidad](docs/06-pruebas.md)
+**[Descargar el APK de Cuaderno 0.2.0](https://github.com/kevinrandyacevedo74-ui/Cuaderno-rust/raw/refs/tags/v0.2.0/releases/v0.2.0/Cuaderno-0.2.0.apk)** · [SHA-256](releases/v0.2.0/Cuaderno-0.2.0.apk.sha256) · [Versiones](https://github.com/kevinrandyacevedo74-ui/Cuaderno-rust/releases) · [Compilación](docs/05-desarrollo.md) · [Pruebas y compatibilidad](docs/07-version-0.2.0.md)
 
 <p align="center">
   <img src="docs/imagenes/biblioteca.png" width="30%" alt="Biblioteca con cuatro cuadernos de ejemplo">
@@ -12,13 +12,28 @@ Aplicación de escritura a mano para teléfonos y tabletas, con código propio e
 
 Las imágenes proceden del renderizador de la aplicación en una prueba con datos sintéticos. La biblioteca de una instalación nueva empieza vacía.
 
-## Instalar la primera versión
+## Instalar o actualizar
+
+**Si tienes la versión 0.1.0, instala el nuevo APK encima de la anterior.** No desinstales la aplicación ni borres sus datos. Esta actualización conserva la firma, el identificador y el formato de los cuadernos.
 
 1. Descarga el APK desde este repositorio. Comprueba que el dispositivo admita aplicaciones Android, Android 8.0 o posterior y OpenGL ES 3.0. El paquete incluye ARM64, ARM de 32 bits y x86-64.
 2. Abre el APK y sigue las indicaciones de instalación de Android. Si concedes al navegador o al gestor de archivos permiso para instalar aplicaciones de esta fuente, puedes retirarlo después.
 3. Abre **Cuaderno** y toca **Rápido** para escribir en una página nueva de «Apuntes rápidos». Para configurar el papel, toca **Nuevo**.
 
 El soporte se basa en las API estándar de Android. La prioridad son Samsung, Huawei y Lenovo. Las funciones de lápiz dependen de lo que comuniquen el digitalizador y el sistema operativo. Un Huawei con un sistema que no admita APK de Android queda fuera de esta distribución. No se requieren servicios móviles de Google.
+
+## Novedades de la versión 0.2.0
+
+<p align="center">
+  <img src="docs/imagenes/pluma.png" width="34%" alt="Controles de suavizado y presión de la pluma">
+  <img src="docs/imagenes/exportar.png" width="34%" alt="Exportación con vista previa, plantilla opcional y selección de páginas">
+</p>
+
+**Trazo.** Toca la pluma activa. El modo **Directo** conserva las muestras sin suavizado, **Suave** reduce pequeñas oscilaciones e **Intenso** aplica una corrección mayor. El interruptor de presión permite elegir entre ancho variable y constante. Los ajustes se conservan al cerrar. Solo afectan a los trazos nuevos. Si el dispositivo informa de la proximidad de la punta, la aplicación puede descartar contactos accidentales antes de que el lápiz toque la hoja.
+
+**Exportar a PDF.** Abre un cuaderno y toca el engranaje → **Exportar PDF**. Revisa la miniatura, elige si quieres incluir la plantilla y toca **Página actual** o **Cuaderno completo**. Al terminar, busca el archivo en **Descargas**. El aviso inferior muestra el último resultado hasta que inicies otra exportación. En Android 8 y 9, concede el permiso de almacenamiento si quieres exportar y vuelve a tocar la opción elegida. A partir de Android 10 se utiliza MediaStore sin ese permiso.
+
+Los PDF se guardan en una carpeta pública del dispositivo. Puedes abrirlos, imprimirlos y compartirlos con otras aplicaciones. El PDF conserva cada hoja en su tamaño y orientación. Es una copia visual independiente que no se puede reimportar como cuaderno editable.
 
 ## Guía rápida
 
@@ -38,7 +53,7 @@ El soporte se basa en las API estándar de Android. La prioridad son Samsung, Hu
 
 El guardado es automático y local. Espera a ver **Guardado** antes de forzar el cierre. Si aparece **Sin guardar**, libera espacio y toca **Reintentar**. La aplicación conserva la revisión anterior para recuperarse si el archivo principal resulta ilegible.
 
-**Desinstalar la aplicación o borrar sus datos elimina también los apuntes y la copia local.** Esta primera versión aún no incluye exportación de copias editables, PDF ni sincronización. Para probarla, usa apuntes de los que conserves otra copia. Las actualizaciones deben instalarse encima de la versión existente con la misma firma.
+**Desinstalar la aplicación o borrar sus datos elimina también los apuntes y la copia local.** Los PDF exportados a Descargas se conservan. Todavía no hay copias editables externas ni sincronización. Guarda también una copia de tus PDF fuera del dispositivo. Las actualizaciones deben instalarse encima de la versión existente con la misma firma.
 
 ## Vista de tableta
 
@@ -47,7 +62,8 @@ El guardado es automático y local. Espera a ver **Guardado** antes de forzar el
 ## Documentación
 
 - [Arquitectura de la versión publicada, herramientas y compilación](docs/05-desarrollo.md).
-- [Qué se verificó y qué falta por medir en dispositivos](docs/06-pruebas.md).
+- [Validación y límites de la versión 0.2.0](docs/07-version-0.2.0.md).
+- [Resultados históricos de la versión 0.1.0](docs/06-pruebas.md).
 - [Avisos de bibliotecas, iconos y tipografías](android/assets/AVISOS.txt).
 
 ### Investigación previa
