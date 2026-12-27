@@ -421,12 +421,10 @@ impl App {
             };
             let display = if self.title.is_empty() {
                 hint
+            } else if self.keyboard {
+                format!("{}│", self.title)
             } else {
-                if self.keyboard {
-                    format!("{}│", self.title)
-                } else {
-                    self.title.clone()
-                }
+                self.title.clone()
             };
             let text = p.layout_no_wrap(
                 display,

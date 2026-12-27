@@ -1,3 +1,6 @@
+// The native entry point exists only on Android. Desktop builds exercise the same modules in tests.
+#![cfg(any(target_os = "android", test))]
+
 #[cfg(target_os = "android")]
 mod android;
 mod input;
