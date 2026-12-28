@@ -1,6 +1,6 @@
-# 05 · Desarrollo de Cuaderno 0.2.0
+# 05 · Desarrollo de Cuaderno 0.3.0
 
-[Inicio](../README.md) · [Pruebas](07-version-0.2.0.md)
+[Inicio](../README.md) · [Pruebas](08-version-0.3.0.md)
 
 ## Construcción reproducible desde el código fuente
 
@@ -39,10 +39,10 @@ target/package
 unset CUADERNO_PASSWORD
 ```
 
-El ejecutable de empaquetado escrito en Rust compila las tres arquitecturas con Cargo y el archivo de bloqueo, enlaza los recursos con aapt2, incluye las bibliotecas nativas sin comprimir, alinea las bibliotecas a 16 KiB y verifica la firma y la alineación. El resultado es `target/Cuaderno-0.2.0.apk`. Una clave de prueba diferente no permite actualizar el APK público. Para probar firmas alternativas utiliza otro dispositivo o emulador sin datos importantes.
+El ejecutable de empaquetado escrito en Rust compila las tres arquitecturas con Cargo y el archivo de bloqueo, enlaza los recursos con aapt2, incluye las bibliotecas nativas sin comprimir, alinea las bibliotecas a 16 KiB y verifica la firma y la alineación. El resultado es `target/Cuaderno-0.3.0.apk`. Una clave de prueba diferente no permite actualizar el APK público. Para probar firmas alternativas utiliza otro dispositivo o emulador sin datos importantes.
 
 ```bash
-adb install -r target/Cuaderno-0.2.0.apk
+adb install -r target/Cuaderno-0.3.0.apk
 adb shell am start -n io.github.kevinrandyacevedo74.cuaderno/android.app.NativeActivity
 ```
 
@@ -52,6 +52,8 @@ adb shell am start -n io.github.kevinrandyacevedo74.cuaderno/android.app.NativeA
 | --- | --- |
 | [android.rs](../src/android.rs) | Actividad nativa, superficie EGL, OpenGL ES 3, escala, área de contenido, cola de entrada y ciclo de vida. |
 | [input.rs](../src/input.rs) | Contactos por identificador, prioridad del lápiz, cancelación, goma, lazo, zoom y desplazamiento. |
+| [geometry.rs](../src/geometry.rs) | Recorte de segmentos, ajuste de figuras y transformaciones de tinta. |
+| [controls.rs](../src/ui/controls.rs) | Deslizadores, selector de color y ubicación de cuadernos. |
 | [pdf.rs](../src/pdf.rs) | Escritura secuencial de páginas vectoriales en PDF 1.4, tamaños físicos, plantillas y tinta. |
 | [downloads.rs](../src/android/downloads.rs) | Puente JNI desde Rust a las API de Android para publicar archivos en Descargas. |
 | [model.rs](../src/model.rs) | Cuadernos, páginas, papel en milímetros, puntos con presión y geometría de selección. |
@@ -65,9 +67,9 @@ adb shell am start -n io.github.kevinrandyacevedo74.cuaderno/android.app.NativeA
 
 **Renderizado.** egui proporciona formas, fuentes y composición. egui_glow presenta los triángulos en OpenGL ES mediante EGL. Esta ruta reduce las capas necesarias para el primer APK. La malla de cada trazo se calcula en Rust y se reutiliza mientras se conserve la geometría y la vista. Al terminar un trazo se conserva el objeto editable. El resaltador se dibuja bajo la tinta habitual. El bucle espera eventos cuando la pantalla no cambia. En esta versión no se incorporaron wgpu ni Lyon.
 
-**Almacenamiento.** La biblioteca se codifica con Serde y bincode bajo la cabecera CUADERNO y versión 1. Un hilo recibe revisiones por copia diferida, agrupa las pendientes y sincroniza un archivo temporal antes de sustituir el principal. La última versión se confirma a la interfaz tras finalizar la escritura. Una revisión anterior facilita la recuperación. Si ambas copias son ilegibles, se bloquea la edición para proteger los originales.
+**Almacenamiento.** La biblioteca se codifica con Serde y bincode bajo la cabecera CUADERNO y versión 2. El lector importa también la versión 1, con las carpetas y los colores recientes vacíos y las medidas originales de cada plantilla. Un hilo recibe revisiones por copia diferida, agrupa las pendientes y sincroniza un archivo temporal antes de sustituir el principal. La última versión se confirma a la interfaz tras finalizar la escritura. Una revisión anterior facilita la recuperación. Si ambas copias son ilegibles, se bloquea la edición para proteger los originales.
 
-Esta estrategia simplifica la primera versión y reescribe la biblioteca completa. Conviene medir la amplificación de escritura, la memoria y el tiempo de apertura en bibliotecas extensas antes de ampliar el formato. Está pendiente evaluar un almacén por páginas y una copia editable exportable. La versión 1 limita la serialización a 512 MiB, sin garantía de que todos los dispositivos puedan abrir una biblioteca de ese tamaño.
+Esta estrategia simplifica la primera versión y reescribe la biblioteca completa. Conviene medir la amplificación de escritura, la memoria y el tiempo de apertura en bibliotecas extensas antes de ampliar el formato. Está pendiente evaluar un almacén por páginas y una copia editable exportable. El almacenamiento limita la serialización a 512 MiB, sin garantía de que todos los dispositivos puedan abrir una biblioteca de ese tamaño.
 
 **Interfaz y teclado.** Los controles y un teclado compacto para títulos en español se dibujan en Rust. No hay integración completa con el teclado del sistema ni con TalkBack. Las imágenes del README son pruebas del renderizador, sin inyección de datos de ejemplo en la aplicación distribuida.
 
@@ -78,3 +80,11 @@ Esta estrategia simplifica la primera versión y reescribe la biblioteca complet
 **Exportador.** La interfaz toma una instantánea de las páginas mediante referencias compartidas. Un hilo independiente escribe el PDF directamente al archivo, sin rasterizar el cuaderno. La conversión es de 72 puntos por 25,4 mm. Cada hoja tiene su propia caja de página. La transparencia del resaltador se aplica antes de pintar la pluma. El ancho de la pluma se aproxima con la presión media de cada segmento. La escritura utiliza longitudes indirectas para los flujos y conserva los desplazamientos de los objetos para la tabla de referencias cruzadas.
 
 **Destino.** Desde API 29 se crea una entrada pendiente en MediaStore.Downloads, se escribe mediante un descriptor de archivo y se publica al terminar. Si la escritura falla se intenta eliminar la entrada incompleta. En API 26–28 se utiliza la carpeta pública de descargas con el permiso de escritura limitado a esas versiones. El título se sanea y se añade una marca de tiempo para distinguir las copias. No se envían archivos a la red.
+
+## Cambios en la 0.3.0
+
+Los identificadores de carpeta empiezan en 1. El 0 representa la raíz. Cada carpeta puede apuntar solo a la raíz o a una carpeta anterior, lo que impide los ciclos al cargar. Al mover un cuaderno cambia su referencia a la carpeta, sin duplicar páginas. Los colores personalizados se codifican separadamente de los índices de paleta. Pantalla y PDF comparten las dimensiones físicas y los colores.
+
+El borrado parcial calcula la intersección de los segmentos con el área barrida por la goma, interpola los puntos de corte y guarda fragmentos editables. Una cancelación descarta el resultado provisional. El reconocimiento de figuras usa la desviación respecto de una recta, la simplificación de contornos y comprobaciones angulares y radiales. El lazo permite aplicar una transformación proporcional al grupo seleccionado.
+
+El [flujo de pruebas](../.github/workflows/pruebas-cuaderno.yml) comprueba el formato, ejecuta también el renderizado con Mesa y genera un APK de comprobación sin firma con `target/package --unsigned`. La distribución pública se firma por separado. El archivo instalable y su suma se encuentran en [releases/v0.3.0](../releases/v0.3.0).
