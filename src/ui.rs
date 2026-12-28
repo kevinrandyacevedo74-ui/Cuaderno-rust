@@ -1,4 +1,6 @@
 mod controls;
+mod simplify;
+mod studio;
 use super::*;
 use egui::{Align2, Color32 as C, Context, FontId, Painter, Shape, Stroke, StrokeKind, pos2, vec2};
 use egui_phosphor::regular as icon;
@@ -63,7 +65,16 @@ pub(super) fn ink_color(marker: bool, id: usize) -> C {
     let [r, g, b] = extra[id - 6];
     C::from_rgb(r, g, b)
 }
-const SIZES: [&str; 3] = ["A4", "A5", "Carta"];
+const SIZES: [&str; 8] = [
+    "A4",
+    "A5",
+    "Carta",
+    "A3",
+    "Lienzo",
+    "Lienzo ×2",
+    "Lienzo ×4",
+    "Lienzo ×8",
+];
 const PATTERNS: [&str; 4] = ["Blanco", "Rayado", "Cuadros", "Puntos"];
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
@@ -255,6 +266,8 @@ impl App {
         self.max_scroll = 0.;
         match self.screen {
             Screen::Library => self.library_ui(&mut u),
+            Screen::Studio => self.studio(&mut u),
+            Screen::Search => self.form(&mut u),
             Screen::Editor => self.editor_ui(&mut u),
             Screen::Colors => self.picker(&mut u),
             Screen::MoveBook => self.move_book_ui(&mut u),
@@ -264,6 +277,27 @@ impl App {
             _ => self.options(&mut u),
         }
         self.scroll = self.scroll.min(self.max_scroll);
+        if let Some(recording) = self.voice {
+            let r = rect(
+                w * 0.5 - 97.,
+                if self.focus { 8. } else { h - 48. },
+                194.,
+                46.,
+            );
+            fill(&status, r, 11, if recording { RED } else { GREEN });
+            center(
+                &status,
+                r.center(),
+                if recording {
+                    "Grabando · Detener"
+                } else {
+                    "Audio · Detener"
+                },
+                15.,
+                WHITE,
+            );
+            u.hits.push((r, Act::Voice));
+        }
         if self.failed || self.recovered {
             let r = rect(5., h - 50., w - 10., 46.);
             fill(&status, r, 10, if self.failed { RED } else { GREEN });
@@ -280,6 +314,26 @@ impl App {
             );
             u.hits.push((r, Act::Retry));
         }
+        if let Some(t) = &self.notice {
+            let r = rect(6., h - 59., w - 12., 52.);
+            fill(&status, r, 10, GREEN);
+            fit(
+                &status,
+                r.left_center() + vec2(12., 0.),
+                w - 70.,
+                t,
+                15.,
+                WHITE,
+            );
+            center(
+                &status,
+                r.right_center() - vec2(25., 0.),
+                icon::X,
+                18.,
+                WHITE,
+            );
+            u.hits.push((r, Act::Dismiss));
+        }
         self.hits = u.hits;
     }
     fn library_ui(&mut self, u: &mut Panel) {
@@ -293,13 +347,14 @@ impl App {
             .enumerate()
             .filter(|(_, f)| f.parent == self.folder)
             .collect();
-        let books: Vec<_> = self
+        let mut books: Vec<_> = self
             .lib
             .books
             .iter()
             .enumerate()
             .filter(|(_, b)| b.folder == self.folder)
             .collect();
+        books.sort_by_key(|(_, b)| !b.starred);
         let empty = books.is_empty() && folders.is_empty();
         let wide = width >= 665.;
         let y = if wide { 88. } else { 84. };
@@ -346,10 +401,22 @@ impl App {
         fit(
             &p,
             pos2(x + 48., 38.),
-            fx - x - 53.,
+            fx - x - 97.,
             name,
-            if w < 350. { 21. } else { 25. },
+            if w < 350. {
+                18.
+            } else if w < 395. {
+                21.
+            } else {
+                25.
+            },
             TEXT,
+        );
+        u.icon(
+            rect(fx - 45., 14., 45., 48.),
+            Act::Search,
+            icon::MAGNIFYING_GLASS,
+            false,
         );
         u.icon(
             rect(fx, 14., 46., 48.),
@@ -460,6 +527,27 @@ impl App {
                 SUB,
             );
             u.hit(rect(r.left(), r.top(), r.width(), ch + 56.), Act::Open(i));
+            let pin = rect(r.left() + 2., r.top() + 2., 40., 40.);
+            fill(
+                &p,
+                pin.shrink(4.),
+                9,
+                if b.starred {
+                    C::from_rgb(255, 222, 145)
+                } else {
+                    C::from_white_alpha(225)
+                },
+            );
+            u.icon(
+                pin,
+                Act::Star(i),
+                if b.starred {
+                    icon::PUSH_PIN_SLASH
+                } else {
+                    icon::PUSH_PIN
+                },
+                false,
+            );
             let badge = rect(r.right() - 42., r.top() + 2., 40., 40.);
             fill(&p, badge.shrink(4.), 9, C::from_white_alpha(225));
             u.icon(badge, Act::MoveBook(i), icon::FOLDER_OPEN, false);
@@ -511,7 +599,10 @@ impl App {
         let new = self.screen == Screen::New;
         let rename = self.screen == Screen::Rename;
         let folder = self.screen == Screen::FolderName;
-        let title = if folder {
+        let search = self.screen == Screen::Search;
+        let title = if search {
+            "Buscar"
+        } else if folder {
             "Nueva carpeta"
         } else if new {
             "Nuevo cuaderno"
@@ -522,18 +613,24 @@ impl App {
         };
         u.head(
             title,
-            Some((Create, if new || folder { "Crear" } else { "Aplicar" })),
+            if search {
+                Some((Keyboard, if self.keyboard { "Ver" } else { "Teclado" }))
+            } else {
+                Some((Create, if new || folder { "Crear" } else { "Aplicar" }))
+            },
         );
         u.clip(56., 0.);
         let w = (u.w - 24.).min(550.);
         let x = (u.w - w) / 2.;
         let p = u.p.clone();
         let mut y = 66. - self.scroll;
-        if new || rename || folder {
+        if new || rename || folder || search {
             let field = rect(x, y, w, 44.);
             fill(&p, field, 9, WHITE);
             p.rect_stroke(field, 9, (1., GREEN), StrokeKind::Inside);
-            let hint = if folder {
+            let hint = if search {
+                "Cuaderno o carpeta".into()
+            } else if folder {
                 format!("Carpeta {}", self.lib.folders.len() + 1)
             } else if new {
                 format!("Cuaderno {}", self.lib.books.len() + 1)
@@ -552,7 +649,7 @@ impl App {
                 FontId::proportional(17.),
                 if self.title.is_empty() { SUB } else { TEXT },
             );
-            if new {
+            if new || search || rename {
                 u.hit(field, Keyboard);
                 center(
                     &p,
@@ -567,7 +664,7 @@ impl App {
                 );
             }
             let mut inner = field.shrink(8.);
-            if new {
+            if new || search || rename {
                 inner.max.x -= 34.;
             }
             p.with_clip_rect(inner).galley(
@@ -629,33 +726,48 @@ impl App {
                 y += 14.;
             }
         }
-        if new {
+        if search {
+            self.search_results(u, x, y, w);
+            return;
+        }
+        if new || rename {
             label(&p, pos2(x + 3., y + 9.), "Portada", 14., SUB);
             y += 20.;
             u.palette(x, y, w, COVERS, self.cover, Cover);
             y += 56.;
         }
         if !rename && !folder {
-            label(&p, pos2(x + 3., y + 9.), "Tamaño", 14., SUB);
-            y += 23.;
-            for (i, s) in SIZES.iter().enumerate() {
-                u.button(
-                    rect(x + w * i as f32 / 3., y, w / 3., 46.),
-                    Size(i),
-                    s,
-                    self.paper.size == i,
+            if new || self.lib.page().source.is_none() {
+                label(&p, pos2(x + 3., y + 9.), "Tamaño", 14., SUB);
+                y += 23.;
+                for (i, s) in SIZES.iter().take(5).enumerate() {
+                    u.button(
+                        rect(x + w * i as f32 / 5., y, w / 5., 46.),
+                        Size(i),
+                        s,
+                        self.paper.size.min(4) == i,
+                    );
+                }
+                y += 50.;
+                for (i, s) in ["Vertical", "Horizontal"].iter().enumerate() {
+                    u.button(
+                        rect(x + w * i as f32 / 2., y, w / 2., 46.),
+                        Wide(i == 1),
+                        s,
+                        self.paper.wide == (i == 1),
+                    );
+                }
+                y += 65.;
+            } else {
+                label(
+                    &p,
+                    pos2(x + 3., y + 12.),
+                    "Tamaño fijo para alinear el PDF",
+                    15.,
+                    SUB,
                 );
+                y += 53.;
             }
-            y += 50.;
-            for (i, s) in ["Vertical", "Horizontal"].iter().enumerate() {
-                u.button(
-                    rect(x + w * i as f32 / 2., y, w / 2., 46.),
-                    Wide(i == 1),
-                    s,
-                    self.paper.wide == (i == 1),
-                );
-            }
-            y += 65.;
             label(&p, pos2(x + 3., y), "Plantilla", 14., SUB);
             y += 15.;
             for (i, s) in PATTERNS.iter().enumerate() {
@@ -772,7 +884,28 @@ impl App {
                 u.button(r, Partial(i == 1), name, self.partial == (i == 1));
                 center(&p, r.center() + vec2(0., 45.), help, 14., SUB);
             }
-            self.max_scroll = (280. - u.h).max(0.);
+            let r = rect(x, y + 202., w, 48.);
+            label(&p, r.left_center() + vec2(4., 0.), "Radio", 15., SUB);
+            u.slider(
+                rect(x + 64., r.top(), w - 136., 48.),
+                Control::Radius,
+                self.radius(),
+                false,
+                GREEN,
+            );
+            p.circle_stroke(
+                pos2(r.right() - 37., r.center().y),
+                self.radius(),
+                (1., GREEN),
+            );
+            center(
+                &p,
+                pos2(r.right() - 37., r.center().y),
+                &format!("{}", self.radius()),
+                13.,
+                TEXT,
+            );
+            self.max_scroll = (360. - u.h).max(0.);
             return;
         } else if self.screen == Screen::Export {
             let book = self.lib.book();
@@ -788,6 +921,11 @@ impl App {
                 C::from_black_alpha(23),
             );
             fill(&p, sheet, 2, WHITE);
+            if let Some((src, tex)) = &self.source_texture
+                && Some(*src) == page.source
+            {
+                src.paint(&p, tex, sheet);
+            }
             if !self.no_paper {
                 paper(&p, sheet, page.paper, scale, true);
             }
@@ -797,10 +935,8 @@ impl App {
                 scale,
             };
             let preview = p.with_clip_rect(sheet);
-            for marker in [true, false] {
-                for s in page.strokes.iter().filter(|s| s.marker == marker) {
-                    stroke(&preview, &frame, s, Vec2::ZERO);
-                }
+            for s in page.ordered() {
+                stroke(&preview, &frame, s, Vec2::ZERO);
             }
             fit(&p, pos2(x + 114., y + 32.), w - 128., &book.name, 18., TEXT);
             label(
@@ -941,7 +1077,36 @@ impl App {
                 );
                 done = 348.;
             }
-            u.button(rect(x, y + done, w, 50.), Close, "Listo", true);
+            if marker {
+                u.switch(
+                    rect(x, y + done, w, 50.),
+                    Straight,
+                    "Resaltado recto",
+                    self.straight,
+                );
+            } else {
+                for (i, t) in ["Pluma", "Bolígrafo", "Caligrafía"].iter().enumerate() {
+                    u.button(
+                        rect(x + i as f32 * w / 3., y + done, w / 3., 48.),
+                        Nib(i as u8),
+                        t,
+                        self.nib == i as u8,
+                    );
+                }
+            }
+            done += 58.;
+            u.button(
+                rect(x, y + done, w * 0.62, 50.),
+                SavePreset,
+                "Guardar en estuche",
+                false,
+            );
+            u.button(
+                rect(x + w * 0.62, y + done, w * 0.38, 50.),
+                Close,
+                "Listo",
+                true,
+            );
             self.max_scroll = (y + self.scroll + done + 68. - u.h).max(0.);
             return;
         } else if self.screen == Screen::Delete {
@@ -1071,6 +1236,7 @@ impl App {
         }
         u.clip(top, 0.);
         let p = u.p.clone();
+        let mut visible = std::collections::HashSet::new();
         for (i, page) in b.pages.iter().enumerate() {
             let r = rect(
                 x + (i % cols) as f32 * step,
@@ -1093,7 +1259,28 @@ impl App {
                 sheet,
                 scale,
             };
-            for s in &page.strokes {
+            if let Some(src) = page.source {
+                visible.insert(src);
+                if let std::collections::hash_map::Entry::Vacant(e) = self.previews.entry(src)
+                    && let Some(tex) = src.thumbnail(&self.dir, p.ctx())
+                {
+                    e.insert(tex);
+                }
+                if let Some(tex) = self.previews.get(&src) {
+                    src.paint(&p, tex, sheet);
+                }
+            }
+            paper(&p.with_clip_rect(sheet), sheet, page.paper, scale, true);
+            if page.marked {
+                center(
+                    &p,
+                    r.right_top() + vec2(-21., 22.),
+                    icon::BOOKMARK,
+                    19.,
+                    GREEN,
+                );
+            }
+            for s in page.ordered() {
                 stroke(&p.with_clip_rect(sheet), &frame, s, Vec2::ZERO);
             }
             p.rect_stroke(
@@ -1111,6 +1298,7 @@ impl App {
             );
             u.hit(r, Go(i));
         }
+        self.previews.retain(|k, _| visible.contains(k));
         self.max_scroll = (top + b.pages.len().div_ceil(cols) as f32 * step - u.h).max(0.);
     }
 }
@@ -1118,9 +1306,15 @@ impl App {
     fn editor_ui(&mut self, u: &mut Panel) {
         let (w, h) = (u.w, u.h);
         let compact = w >= 550. && h < 500.;
-        let top = if compact { 52. } else { 104. };
+        let top = if self.focus {
+            0.
+        } else if compact {
+            52.
+        } else {
+            104.
+        };
         let p = u.p.clone();
-        let bottom = h - 48.;
+        let bottom = if self.focus { h } else { h - 48. };
         let canvas = rect(0., top, w, (bottom - top).max(1.));
         fill(&p, canvas, 0, C::from_rgb(224, 230, 226));
         self.frame = Some(Frame {
@@ -1130,6 +1324,14 @@ impl App {
         });
         self.update_frame();
         let f = self.frame.unwrap();
+        if let Some(src) = self.lib.page().source
+            && self.source_texture.as_ref().map(|t| t.0) != Some(src)
+        {
+            self.source_texture = src.texture(&self.dir, p.ctx()).map(|tex| (src, tex));
+            if self.source_texture.is_none() {
+                self.notice = Some("Falta el fondo del PDF".into());
+            }
+        }
         let book = self.lib.book();
         let index = book.index;
         let page = self.lib.page();
@@ -1142,6 +1344,11 @@ impl App {
         );
         fill(&q, f.sheet, 2, WHITE);
         let q = q.with_clip_rect(f.sheet);
+        if let Some((src, tex)) = &self.source_texture
+            && Some(*src) == page.source
+        {
+            src.paint(&q, tex, f.sheet);
+        }
         paper(&q, f.sheet, page.paper, f.scale, false);
         let ppp = p.ctx().pixels_per_point();
         if self.cache.sheet != Some((f.sheet, ppp)) {
@@ -1161,55 +1368,71 @@ impl App {
         };
         self.cache.items.truncate(strokes.len());
         self.cache.items.resize_with(strokes.len(), || None);
-        for marker in [true, false] {
-            for (i, s) in strokes.iter().enumerate() {
-                if s.marker != marker
-                    || matches!(&self.gesture,Some(Gesture::Erase(_,_,set)) if set.contains(&i))
-                {
-                    continue;
-                }
-                if let Some((origin, scale)) = resize
-                    && self.selected.contains(&i)
-                {
-                    let transformed = geometry::transform(s, origin, scale, Vec2::ZERO);
-                    stroke(&q, &f, &transformed, Vec2::ZERO);
-                    continue;
-                }
-                let offset = match &self.gesture {
-                    Some(Gesture::Move(_, _, v)) if self.selected.contains(&i) => *v,
-                    _ => Vec2::ZERO,
-                };
-                if offset != Vec2::ZERO || matches!(self.gesture, Some(Gesture::Pinch(..))) {
-                    stroke(&q, &f, s, offset);
-                } else {
-                    let entry = &mut self.cache.items[i];
-                    if entry
-                        .as_ref()
-                        .is_none_or(|item| !Arc::ptr_eq(&item.source, s))
+        let visible = Rect::from_two_pos(f.page(q.clip_rect().min), f.page(q.clip_rect().max))
+            .expand(2. / f.scale);
+        let populated = strokes
+            .iter()
+            .fold(1u8 << page.active, |mask, s| mask | (1 << s.layer));
+        for layer in 0..=TAPE {
+            if !page.visible(layer) || populated & (1 << layer) == 0 {
+                continue;
+            }
+            for marker in [true, false] {
+                for (i, s) in strokes.iter().enumerate() {
+                    if s.layer != layer
+                        || s.marker != marker
+                        || matches!(&self.gesture,Some(Gesture::Erase(_,_,set)) if set.contains(&i))
                     {
-                        let shapes = geometry(&f, s, Vec2::ZERO, ppp);
-                        let bounds = shapes.iter().fold(Rect::NOTHING, |r, shape| {
-                            r.union(shape.visual_bounding_rect())
-                        });
-                        *entry = Some(CachedInk {
-                            source: s.clone(),
-                            shapes,
-                            bounds,
-                        });
+                        continue;
                     }
-                    if let Some(item) = entry
-                        && item.bounds.intersects(q.clip_rect())
+                    if let Some((origin, scale)) = resize
+                        && self.selected.contains(&i)
                     {
-                        for shape in &item.shapes {
-                            q.add(shape.clone());
+                        let transformed = geometry::transform(s, origin, scale, Vec2::ZERO);
+                        stroke(&q, &f, &transformed, Vec2::ZERO);
+                        continue;
+                    }
+                    let offset = match &self.gesture {
+                        Some(Gesture::Move(_, _, v)) if self.selected.contains(&i) => *v,
+                        _ => Vec2::ZERO,
+                    };
+                    if !s.bounds().translate(offset).intersects(visible) {
+                        self.cache.items[i] = None;
+                        continue;
+                    }
+                    if offset != Vec2::ZERO || matches!(self.gesture, Some(Gesture::Pinch(..))) {
+                        stroke(&q, &f, s, offset);
+                    } else {
+                        let entry = &mut self.cache.items[i];
+                        if entry
+                            .as_ref()
+                            .is_none_or(|item| !Arc::ptr_eq(&item.source, s))
+                        {
+                            let shapes = geometry(&f, s, Vec2::ZERO, ppp);
+                            let bounds = shapes.iter().fold(Rect::NOTHING, |r, shape| {
+                                r.union(shape.visual_bounding_rect())
+                            });
+                            *entry = Some(CachedInk {
+                                source: s.clone(),
+                                shapes,
+                                bounds,
+                            });
+                        }
+                        if let Some(item) = entry
+                            && item.bounds.intersects(q.clip_rect())
+                        {
+                            for shape in &item.shapes {
+                                q.add(shape.clone());
+                            }
                         }
                     }
                 }
-            }
-            if let Some(Gesture::Draw(_, ink)) = &self.gesture
-                && ink.marker == marker
-            {
-                stroke(&q, &f, ink, Vec2::ZERO)
+                if let Some(Gesture::Draw(_, ink)) = &self.gesture
+                    && ink.layer == layer
+                    && ink.marker == marker
+                {
+                    stroke(&q, &f, ink, Vec2::ZERO)
+                }
             }
         }
         if let Some(Gesture::Loop(_, points)) = &self.gesture {
@@ -1219,7 +1442,7 @@ impl App {
             ));
         }
         if let Some(Gesture::Erase(_, at, _) | Gesture::Partial(_, at, _, _)) = self.gesture {
-            q.circle_stroke(f.screen(at), 9., (1., SUB));
+            q.circle_stroke(f.screen(at), self.radius(), (1., SUB));
         }
         if let Some(r) = self.selection_bounds() {
             let off = if let Some(Gesture::Move(_, _, v)) = self.gesture {
@@ -1247,6 +1470,12 @@ impl App {
                 );
             }
         }
+        if self.focus {
+            let r = rect(w - 52., 6., 46., 46.);
+            fill(&p, r, 12, C::from_white_alpha(222));
+            u.icon(r, Act::Focus, icon::CORNERS_IN, false);
+            return;
+        }
         fill(&p, rect(0., 0., w, top), 0, WHITE);
         u.icon(rect(1., 2., 46., 48.), Act::Home, icon::CARET_LEFT, false);
         let save = if self.failed {
@@ -1259,13 +1488,23 @@ impl App {
         let tw = if compact {
             (w - 450.).min(230.)
         } else {
-            w - 102.
+            (w - 188.).min(264.)
         };
         fit(&p, pos2(49., 16.), tw, &book.name, 17., TEXT);
         label(
             &p,
             pos2(49., 36.),
-            &format!("{} · {}", SIZES[page.paper.size], save),
+            &format!(
+                "{} · {}",
+                if page.active == TAPE {
+                    "Cinta"
+                } else if page.source.is_some() {
+                    "PDF"
+                } else {
+                    SIZES[page.paper.size]
+                },
+                save
+            ),
             12.,
             SUB,
         );
@@ -1276,6 +1515,21 @@ impl App {
             icon::GEAR_SIX,
             false,
         );
+        if !compact {
+            u.icon(
+                rect(w - 96., 2., 46., 48.),
+                Act::Studio,
+                icon::STACK,
+                page.active != 0,
+            );
+            u.icon(
+                rect(w - 141., 2., 45., 48.),
+                Act::Focus,
+                icon::CORNERS_OUT,
+                false,
+            );
+            self.shortcuts(u, tw + 52., w - 144.);
+        }
         let y = if compact { 2. } else { 53. };
         let avail = if compact { w - 110. - tw } else { w };
         let step = (avail / 8.).min(55.);
@@ -1391,12 +1645,22 @@ impl App {
             if w > 410. {
                 u.icon(
                     rect(w - cw * 2.2, bottom, cw, 48.),
-                    Act::Pages,
-                    icon::GRID_FOUR,
+                    if compact { Act::Studio } else { Act::Pages },
+                    if compact {
+                        icon::STACK
+                    } else {
+                        icon::GRID_FOUR
+                    },
                     false,
                 );
             }
         } else {
+            for (i, c) in PENS.iter().enumerate() {
+                let r = rect(w * 0.5 + (i as f32 - 3.) * 40., bottom - 45., 40., 40.);
+                fill(&p, r, 7, WHITE);
+                p.circle_filled(r.center(), 10., *c);
+                u.hit(r, Act::Recolor(i));
+            }
             let mut actions = vec![
                 (Act::Copy, "Copiar"),
                 (Act::CopySelection, "Duplicar"),
@@ -1429,7 +1693,10 @@ fn paper(p: &Painter, r: Rect, paper: Paper, scale: f32, preview: bool) {
         return;
     }
     let p = &p.with_clip_rect(r);
-    let step = paper.step() as f32 * scale;
+    let mut step = paper.step() as f32 * scale;
+    while step < if preview { 4. } else { 2.5 } {
+        step *= 2.;
+    }
     let clip = p.clip_rect();
     let col = if preview {
         C::from_rgb(174, 192, 205)
@@ -1497,12 +1764,16 @@ fn geometry(f: &Frame, s: &Ink, offset: Vec2, ppp: f32) -> Vec<Shape> {
     if s.points.len() == 1 {
         return vec![Shape::circle_filled(pos(first), radius(first), color)];
     }
+    let reduced = simplify::samples(s, f.scale * ppp);
+    let pts = &*reduced;
     let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve_exact(pts.len() * 4);
+    mesh.indices.reserve_exact((pts.len() - 1) * 18);
     let mut prev = Vec2::Y;
-    for (i, pt) in s.points.iter().enumerate() {
+    for (i, pt) in pts.iter().enumerate() {
         let at = pos(pt);
-        let before = pos(&s.points[i.saturating_sub(1)]);
-        let after = pos(&s.points[(i + 1).min(s.points.len() - 1)]);
+        let before = pos(&pts[i.saturating_sub(1)]);
+        let after = pos(&pts[(i + 1).min(pts.len() - 1)]);
         let tangent = after - before;
         let normal = if tangent.length_sq() > 1e-6 {
             tangent.normalized().rot90()

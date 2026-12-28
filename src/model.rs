@@ -24,7 +24,16 @@ impl Paper {
         egui::Rect::from_min_max(pos2(l, t), (self.dims() - vec2(r, b)).to_pos2())
     }
     pub fn dims(self) -> Vec2 {
-        let (w, h) = [(210., 297.), (148., 210.), (215.9, 279.4)][self.size];
+        let (w, h) = [
+            (210., 297.),
+            (148., 210.),
+            (215.9, 279.4),
+            (297., 420.),
+            (420., 594.),
+            (840., 1188.),
+            (1680., 2376.),
+            (3360., 4752.),
+        ][self.size];
         if self.wide { vec2(h, w) } else { vec2(w, h) }
     }
 }
@@ -42,13 +51,39 @@ impl Point {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Ink {
+    #[serde(skip)]
+    pub bounds: std::sync::OnceLock<egui::Rect>,
+    pub layer: u8,
     pub marker: bool,
     pub color: usize,
     pub width: f32,
     pub points: Vec<Point>,
 }
 impl Ink {
+    // Bounds are cached only for committed ink. Edits reset the copy before mutation.
+    pub fn bounds(&self) -> egui::Rect {
+        *self.bounds.get_or_init(|| {
+            let mut r = egui::Rect::NOTHING;
+            let mut peak = 1f32;
+            for p in &self.points {
+                r.extend_with(p.pos());
+                peak = peak.max(p.force);
+            }
+            r.expand(peak * self.width * 0.5)
+        })
+    }
+    pub fn edit(s: &mut Arc<Self>) -> &mut Self {
+        let ink = Arc::make_mut(s);
+        ink.bounds.take();
+        ink
+    }
     pub fn intersects(&self, a: Pos2, b: Pos2, r: f32) -> bool {
+        if !self
+            .bounds()
+            .intersects(egui::Rect::from_two_pos(a, b).expand(r))
+        {
+            return false;
+        }
         let radius = r + self.width * 0.5;
         self.points
             .first()
@@ -89,10 +124,30 @@ pub fn inside(p: Pos2, path: &[Pos2]) -> bool {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Page {
+    pub audio: Option<u128>,
+    pub source: Option<crate::sheet::Source>,
+    pub active: u8,
+    pub hidden: u8,
+    pub marked: bool,
     pub paper: Paper,
     pub strokes: Vec<Arc<Ink>>,
 }
+pub const TAPE: u8 = 3;
 impl Page {
+    pub fn visible(&self, layer: u8) -> bool {
+        self.hidden & (1 << layer) == 0
+    }
+    pub fn ordered(&self) -> impl Iterator<Item = &Arc<Ink>> {
+        (0..=TAPE)
+            .filter(|&layer| self.visible(layer))
+            .flat_map(move |layer| {
+                [true, false].into_iter().flat_map(move |marker| {
+                    self.strokes
+                        .iter()
+                        .filter(move |s| s.layer == layer && s.marker == marker)
+                })
+            })
+    }
     pub fn new(paper: Paper) -> Arc<Self> {
         Arc::new(Self {
             paper,
@@ -102,6 +157,7 @@ impl Page {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Book {
+    pub starred: bool,
     pub folder: usize,
     pub name: String,
     pub pages: Vec<Arc<Page>>,
@@ -113,6 +169,15 @@ pub struct Folder {
     pub name: String,
     pub parent: usize,
 }
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub marker: bool,
+    pub color: usize,
+    pub width: f32,
+    pub nib: u8,
+    pub smooth: u8,
+    pub pressure: bool,
+}
 pub const RGB: usize = 1 << 24;
 fn valid_color(id: usize) -> bool {
     id < 12 || (RGB..2 * RGB).contains(&id)
@@ -120,6 +185,9 @@ fn valid_color(id: usize) -> bool {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Library {
+    pub recent: Vec<usize>,
+    pub presets: Vec<Preset>,
+    pub radius: u8,
     // Root = 0. Children always have a higher ID than their parent.
     pub folders: Vec<Folder>,
     pub swatches: Vec<usize>,
@@ -145,6 +213,7 @@ impl Library {
     pub fn create(&mut self, name: String, paper: Paper, cover: usize) {
         self.current = self.books.len();
         self.books.push(Book {
+            starred: false,
             folder: 0,
             name,
             pages: vec![Page::new(paper)],
@@ -157,6 +226,16 @@ impl Library {
             .iter()
             .enumerate()
             .all(|(i, f)| f.parent <= i && !f.name.trim().is_empty())
+            && self.presets.len() <= 6
+            && self.presets.iter().all(|p| {
+                p.nib <= 2
+                    && p.smooth <= 2
+                    && valid_color(p.color)
+                    && (0.1..=16.).contains(&p.width)
+            })
+            && self.recent.len() <= 6
+            && self.recent.iter().all(|&i| i < self.books.len())
+            && (self.radius == 0 || (3..=32).contains(&self.radius))
             && self.swatches.len() <= 6
             && self.swatches.iter().all(|&id| valid_color(id))
             && (self.books.is_empty() || self.current < self.books.len())
@@ -165,12 +244,16 @@ impl Library {
                     && b.cover < 6
                     && b.index < b.pages.len()
                     && b.pages.iter().all(|p| {
-                        p.paper.margins.iter().all(|&m| m <= 40)
+                        p.source.is_none_or(|src| src.valid())
+                            && p.active <= TAPE
+                            && p.visible(p.active)
+                            && p.paper.margins.iter().all(|&m| m <= 40)
                             && (p.paper.spacing == 0 || (3..=18).contains(&p.paper.spacing))
-                            && p.paper.size < 3
+                            && p.paper.size < 8
                             && p.paper.pattern < 4
                             && p.strokes.iter().all(|s| {
-                                valid_color(s.color)
+                                s.layer <= TAPE
+                                    && valid_color(s.color)
                                     && s.width > 0.
                                     && s.width.is_finite()
                                     && !s.points.is_empty()

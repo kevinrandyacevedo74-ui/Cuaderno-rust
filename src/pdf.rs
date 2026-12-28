@@ -3,6 +3,7 @@ use super::*;
 use std::io::{self, Write};
 
 pub struct Document {
+    pub dir: std::path::PathBuf,
     pub name: String,
     pub pages: Vec<Arc<Page>>,
     pub background: bool,
@@ -31,6 +32,7 @@ impl Document {
             vec![book.pages[book.index].clone()]
         };
         Self {
+            dir: Default::default(),
             name,
             pages,
             background,
@@ -67,13 +69,14 @@ impl Document {
             writeln!(out, "<< /Length {} 0 R >>\nstream", 5 + 3 * i)?;
             let start = out.bytes;
             writeln!(out, "{k:.8} 0 0 -{k:.8} 0 {:.4} cm", dim.y * k)?;
+            if let Some(source) = page.source {
+                source.write(&self.dir, &mut out, dim)?;
+            }
             if self.background {
                 paper(&mut out, page.paper)?;
             }
-            for marker in [true, false] {
-                for s in page.strokes.iter().filter(|s| s.marker == marker) {
-                    stroke(&mut out, s)?;
-                }
+            for s in page.ordered() {
+                stroke(&mut out, s)?;
             }
             let len = out.bytes - start;
             writeln!(out, "endstream\nendobj")?;

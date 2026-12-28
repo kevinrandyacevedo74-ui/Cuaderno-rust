@@ -9,7 +9,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     thread,
 };
-const MAGIC: &[u8; 9] = b"CUADERNO\x02";
+const MAGIC: &[u8; 9] = b"CUADERNO\x03";
 fn read(path: &Path) -> io::Result<Library> {
     let mut input = BufReader::new(File::open(path)?);
     let mut header = [0; 9];
@@ -18,6 +18,10 @@ fn read(path: &Path) -> io::Result<Library> {
     let lib: Library = match &header {
         b"CUADERNO\x01" => options
             .deserialize_from::<_, legacy::Archive>(&mut input)
+            .map_err(io::Error::other)?
+            .upgrade(),
+        b"CUADERNO\x02" => options
+            .deserialize_from::<_, legacy::V2>(&mut input)
             .map_err(io::Error::other)?
             .upgrade(),
         MAGIC => options
@@ -81,6 +85,14 @@ impl Writer {
         let (tx, results) = mpsc::channel();
         let worker = thread::spawn(move || {
             while rx.recv().is_ok() {
+                // Collapse bursts of strokes, but never postpone an ongoing burst indefinitely.
+                // A disconnected channel (activity teardown) bypasses the delay.
+                let start = std::time::Instant::now();
+                while start.elapsed() < std::time::Duration::from_millis(300)
+                    && rx
+                        .recv_timeout(std::time::Duration::from_millis(90))
+                        .is_ok()
+                {}
                 let next = pending.lock().unwrap().take();
                 if let Some((rev, data)) = next {
                     let res = save(&dir, &data, recovered);
@@ -171,9 +183,80 @@ mod legacy {
     #[derive(Deserialize)]
     struct OldPage {
         paper: (usize, usize, bool),
-        strokes: Vec<Arc<Ink>>,
+        strokes: Vec<OldInk>,
     }
 
+    #[derive(Deserialize)]
+    struct OldInk {
+        marker: bool,
+        color: usize,
+        width: f32,
+        points: Vec<Point>,
+    }
+    fn upgrade_ink(strokes: Vec<OldInk>) -> Vec<Arc<Ink>> {
+        strokes
+            .into_iter()
+            .map(|s| {
+                Arc::new(Ink {
+                    marker: s.marker,
+                    color: s.color,
+                    width: s.width,
+                    points: s.points,
+                    layer: 0,
+                    bounds: Default::default(),
+                })
+            })
+            .collect()
+    }
+    #[derive(Deserialize)]
+    pub(super) struct V2 {
+        folders: Vec<Folder>,
+        swatches: Vec<usize>,
+        books: Vec<V2Book>,
+        current: usize,
+        pen_only: bool,
+    }
+    #[derive(Deserialize)]
+    struct V2Book {
+        folder: usize,
+        name: String,
+        pages: Vec<(Paper, Vec<OldInk>)>,
+        index: usize,
+        cover: usize,
+    }
+    impl V2 {
+        pub(super) fn upgrade(self) -> Library {
+            Library {
+                folders: self.folders,
+                swatches: self.swatches,
+                current: self.current,
+                pen_only: self.pen_only,
+                books: self
+                    .books
+                    .into_iter()
+                    .map(|b| Book {
+                        folder: b.folder,
+                        name: b.name,
+                        index: b.index,
+                        cover: b.cover,
+                        starred: false,
+                        pages: b
+                            .pages
+                            .into_iter()
+                            .map(|(paper, strokes)| {
+                                Arc::new(Page {
+                                    paper,
+                                    strokes: upgrade_ink(strokes),
+                                    ..Default::default()
+                                })
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                ..Default::default()
+            }
+        }
+    }
     impl Archive {
         pub(super) fn upgrade(self) -> Library {
             Library {
@@ -187,6 +270,7 @@ mod legacy {
                         index: b.index,
                         cover: b.cover,
                         folder: 0,
+                        starred: false,
                         pages: b
                             .pages
                             .into_iter()
@@ -198,7 +282,8 @@ mod legacy {
                                         wide: p.paper.2,
                                         ..Default::default()
                                     },
-                                    strokes: p.strokes,
+                                    strokes: upgrade_ink(p.strokes),
+                                    ..Default::default()
                                 })
                             })
                             .collect(),

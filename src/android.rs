@@ -1,5 +1,7 @@
 use super::*;
 mod downloads;
+mod import;
+mod voice;
 use android_activity::{
     AndroidApp, InputStatus, MainEvent, PollEvent,
     input::{InputEvent, KeyAction, Keycode, MotionAction, MotionEvent, ToolType},
@@ -215,12 +217,16 @@ fn android_main(app: AndroidApp) {
         log::error!("Sin directorio de datos");
         return;
     };
+    let Some(mut inbox) = import::Inbox::new(&app) else {
+        return;
+    };
     let _ = std::fs::create_dir_all(&dir);
     let result = store::load(&dir);
     let blocked = result.is_err();
     let (lib, recovered) = result.unwrap_or_default();
     let mut state = App::with_library(lib);
     state.recovered = recovered;
+    state.dir = dir.clone();
     state.damaged = blocked;
     let mut pen = store::load_pen(&dir);
     state.pen = pen;
@@ -233,12 +239,18 @@ fn android_main(app: AndroidApp) {
     let mut display: Option<Display> = None;
     let (mut redraw, mut quit, mut submitted, mut active) = (false, false, 0, false);
     let mut reported = 0;
+    let mut audio = voice::Voice::default();
     while !quit {
+        if !blocked && state.voice.is_none() {
+            redraw |= inbox.poll(&app, &mut state);
+        }
         let pending = submitted > reported || state.exporting;
         let timeout = if redraw && active {
             Some(Duration::ZERO)
         } else if pending {
             Some(Duration::from_millis(90))
+        } else if state.voice == Some(false) {
+            Some(Duration::from_millis(400))
         } else {
             None
         };
@@ -252,6 +264,11 @@ fn android_main(app: AndroidApp) {
                     redraw = true;
                 }
                 MainEvent::TerminateWindow { .. } => {
+                    state.previews.clear();
+                    state.source_texture = None;
+                    if state.voice.is_some() {
+                        state.toggle_voice = true;
+                    }
                     state.cancel();
                     display = None;
                     active = false;
@@ -266,6 +283,9 @@ fn android_main(app: AndroidApp) {
                 | MainEvent::GainedFocus
                 | MainEvent::Resume { .. } => redraw = true,
                 MainEvent::LostFocus | MainEvent::Pause => {
+                    if state.voice.is_some() {
+                        state.toggle_voice = true;
+                    }
                     state.cancel();
                     redraw = true;
                 }
@@ -276,9 +296,16 @@ fn android_main(app: AndroidApp) {
                             match ev {
                                 InputEvent::MotionEvent(ev) => {
                                     if !blocked {
+                                        let hover = matches!(
+                                            ev.action(),
+                                            MotionAction::HoverMove
+                                                | MotionAction::HoverEnter
+                                                | MotionAction::HoverExit
+                                        );
+                                        let drawing = state.gesture.is_some();
                                         viewport.motion(ev, &mut state);
+                                        redraw |= !hover || (drawing && state.gesture.is_none());
                                     }
-                                    redraw = true;
                                 }
                                 InputEvent::KeyEvent(k)
                                     if k.key_code() == Keycode::Back
@@ -299,6 +326,12 @@ fn android_main(app: AndroidApp) {
                 _ => {}
             }
         });
+        if quit && state.voice.is_some() {
+            state.toggle_voice = true;
+        }
+        if state.toggle_voice || state.voice == Some(false) {
+            redraw |= audio.update(&app, &mut state);
+        }
         if pen != state.pen {
             pen = state.pen;
             if let Err(e) = store::save_pen(&dir, pen) {
@@ -346,6 +379,8 @@ fn android_main(app: AndroidApp) {
             {
                 log::error!("Redibujar: {e}");
                 display = None;
+                state.previews.clear();
+                state.source_texture = None;
             }
         }
     }

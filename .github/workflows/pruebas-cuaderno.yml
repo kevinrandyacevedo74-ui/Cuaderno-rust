@@ -1,7 +1,7 @@
 name: Pruebas de Cuaderno
 on:
   push:
-    branches: [main, version-0.3.0]
+    branches: [main, version-0.4.0]
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,7 +9,7 @@ jobs:
   pruebas:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt --target aarch64-linux-android
       - name: Revisar formato del código Rust
         run: |
@@ -24,10 +24,10 @@ jobs:
           rustc --edition=2024 android/package.rs -o target/package
           target/package --unsigned
           cd target
-          unzip -t Cuaderno-0.3.0-unsigned.apk
-          sha256sum Cuaderno-0.3.0-unsigned.apk > Cuaderno-0.3.0-unsigned.apk.sha256
-      - uses: actions/upload-artifact@v4
+          unzip -t Cuaderno-0.4.0-unsigned.apk
+          sha256sum Cuaderno-0.4.0-unsigned.apk > Cuaderno-0.4.0-unsigned.apk.sha256
+      - uses: actions/upload-artifact@v6
         with:
-          name: Cuaderno-0.3.0-sin-firma
-          path: target/Cuaderno-0.3.0-unsigned.apk*
+          name: Cuaderno-0.4.0-sin-firma
+          path: target/Cuaderno-0.4.0-unsigned.apk*
           if-no-files-found: error

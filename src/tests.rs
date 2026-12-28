@@ -335,6 +335,12 @@ fn capture() {
     a.apply(Act::Create);
     a.saved = a.rev;
     snapshot(&mut a, "horizontal", 1420, 640);
+    a.apply(Act::SavePreset);
+    a.apply(Act::Tool(Tool::Marker));
+    a.apply(Act::SavePreset);
+    a.apply(Act::Tool(Tool::Pen));
+    a.lib.recent = vec![2, 0, 1];
+    a.saved = a.rev;
     snapshot(&mut a, "tablet", 1600, 1152);
     a.apply(Act::Style);
     snapshot(&mut a, "pluma", 720, 1360);
@@ -362,6 +368,17 @@ fn capture() {
     a.apply(Act::Tool(Tool::Lasso));
     a.selected = vec![0, 1, 2, 3];
     snapshot(&mut a, "seleccion", 720, 1360);
+    a.apply(Act::ClearSelection);
+    a.apply(Act::Tool(Tool::Pen));
+    a.apply(Act::SavePreset);
+    a.apply(Act::Tool(Tool::Marker));
+    a.apply(Act::SavePreset);
+    a.apply(Act::Studio);
+    snapshot(&mut a, "estudio", 720, 1360);
+    a.apply(Act::Close);
+    a.apply(Act::Home);
+    a.apply(Act::Search);
+    snapshot(&mut a, "buscar", 720, 1360);
     painter.destroy();
     api.make_current(display, None, None, None).unwrap();
     api.destroy_context(display, glctx).unwrap();
@@ -427,6 +444,8 @@ fn trigonometry(page: &mut Page) {
             })
             .collect();
         page.strokes.push(Arc::new(Ink {
+            layer: 0,
+            bounds: Default::default(),
             points,
             color,
             width,
@@ -715,3 +734,70 @@ fn export_and_pen_controls_in_short_windows() {
 }
 
 mod edition;
+
+#[test]
+#[ignore = "synthetic CPU benchmark, run alone in release mode"]
+fn ink_benchmark() {
+    use std::time::Instant;
+    let mut a = app();
+    let ctx = ui::context();
+    for i in 0..800 {
+        let x = 10. + (i % 20) as f32 * 9.5;
+        let y = 10. + (i / 20) as f32 * 6.7;
+        let path: Vec<_> = (0..80)
+            .map(|n| {
+                let t = n as f32 / 79.;
+                (x + t * 8., y + 1.6 * (t * 7. + i as f32).sin())
+            })
+            .collect();
+        a.lib
+            .edit_page()
+            .strokes
+            .push(Arc::new(edition::path(&path)));
+    }
+    let mut times = vec![];
+    let mut counts = (0, 0);
+    for i in 0..65 {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 1100.))),
+            ..Default::default()
+        };
+        if i == 1 {
+            a.down(1, contact(100., 620., true));
+        }
+        if i > 1 {
+            a.motion(1, contact(100. + i as f32, 620., true));
+        }
+        let start = Instant::now();
+        let out = ctx.run(raw, |c| a.paint(c, 800., 1100.));
+        let meshes = ctx.tessellate(out.shapes, 1.);
+        if i > 4 {
+            times.push(start.elapsed().as_micros());
+        }
+        counts = (0, 0);
+        for item in &meshes {
+            if let egui::epaint::Primitive::Mesh(m) = &item.primitive {
+                counts.0 += m.vertices.len();
+                counts.1 += m.indices.len();
+            }
+        }
+        std::hint::black_box(meshes);
+    }
+    times.sort_unstable();
+    let t = Instant::now();
+    let mut list = a.lib.page().strokes.clone();
+    for i in 0..100 {
+        let p = pos2(206., i as f32 * 2.);
+        std::hint::black_box(geometry::erase(&mut list, p, p, 1.));
+    }
+    println!(
+        "CPU median={}us p95={}us vertices={} indices={} erase100={}us",
+        times[29],
+        times[56],
+        counts.0,
+        counts.1,
+        t.elapsed().as_micros()
+    );
+}
+
+mod studio;

@@ -68,8 +68,10 @@ fn last_line_adds_one_page_with_same_layout() {
     assert_eq!(a.lib.book().pages.len(), 1);
 }
 
-fn path(points: &[(f32, f32)]) -> Ink {
+pub(super) fn path(points: &[(f32, f32)]) -> Ink {
     Ink {
+        layer: 0,
+        bounds: Default::default(),
         marker: false,
         color: 0,
         width: 1.,
@@ -152,7 +154,10 @@ fn opens_original_books_with_default_margins() {
     let dir = std::env::temp_dir().join(format!("cuaderno-migrate-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let stroke = path(&[(20., 30.), (44., 56.)]);
-    let page = ((2usize, 1usize, true), vec![stroke]);
+    let page = (
+        (2usize, 1usize, true),
+        vec![(stroke.marker, stroke.color, stroke.width, stroke.points)],
+    );
     let book = ("Física".to_owned(), vec![page], 0usize, 4usize);
     let mut data = b"CUADERNO\x01".to_vec();
     bincode::options()

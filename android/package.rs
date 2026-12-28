@@ -89,14 +89,14 @@ fn main() {
         "target/apk/aligned.apk",
     ]));
     if unsigned {
-        let output = "target/Cuaderno-0.3.0-unsigned.apk";
+        let output = "target/Cuaderno-0.4.0-unsigned.apk";
         fs::copy("target/apk/aligned.apk", output).unwrap();
         run(Command::new(tools.join("zipalign")).args(["-c", "-P", "16", "4", output]));
         return;
     }
     let key = env::var_os("CUADERNO_KEYSTORE").expect("CUADERNO_KEYSTORE");
     env::var("CUADERNO_PASSWORD").expect("CUADERNO_PASSWORD");
-    let apk = "target/Cuaderno-0.3.0.apk";
+    let apk = "target/Cuaderno-0.4.0.apk";
     run(Command::new(tools.join("apksigner"))
         .args(["sign", "--ks"])
         .arg(key)

@@ -159,17 +159,29 @@ impl App {
         self.gesture = Some(match tool {
             Tool::Pen | Tool::Marker => {
                 let k = self.style_index();
-                let width = self.widths[k];
+                let layer = self.lib.page().active;
+                let tape = layer == TAPE;
+                let width = if tape {
+                    self.widths[1].max(6.)
+                } else {
+                    self.widths[k]
+                };
                 Gesture::Draw(
                     id,
                     Ink {
-                        marker: k == 1,
-                        color: self.colors[k],
+                        layer,
+                        bounds: Default::default(),
+                        marker: k == 1 && !tape,
+                        color: if tape { RGB | 0x489c91 } else { self.colors[k] },
                         width,
                         points: vec![Point {
                             x: p.x,
                             y: p.y,
-                            force: pressure(c, self.pen.pressure),
+                            force: if tape || self.nib == 1 {
+                                1.
+                            } else {
+                                pressure(c, self.pen.pressure)
+                            },
                         }],
                     },
                 )
@@ -205,7 +217,12 @@ impl App {
             }
             let (center, d) = self.pair();
             if let Some(f) = self.frame {
-                let zoom = (start.zoom * d / dist).clamp(0.4, 8.);
+                let max = if self.lib.page().paper.size >= 4 {
+                    64.
+                } else {
+                    8.
+                };
+                let zoom = (start.zoom * d / dist).clamp(0.4, max);
                 self.view = View {
                     zoom,
                     pan: center
@@ -237,12 +254,14 @@ impl App {
         }
         let Some(f) = self.frame else { return };
         let p = f.page(f.sheet.clamp(c.p));
+        let radius = self.radius() / f.scale;
+        let layer = self.lib.page().active;
         let bounds = self.selection_bounds();
         match &mut self.gesture {
             Some(Gesture::Draw(_, ink)) => {
-                let prev = ink.points.last().unwrap();
+                let prev = *ink.points.last().unwrap();
                 if prev.pos().distance(p) * f.scale >= 0.22 {
-                    let next = Point {
+                    let mut next = Point {
                         x: p.x,
                         y: p.y,
                         force: if c.stylus && c.force == 0. {
@@ -253,6 +272,26 @@ impl App {
                     };
                     // Filter just the previous sample. Keep the live tip and both endpoints exact.
                     let n = ink.points.len();
+                    if ink.layer == TAPE || (ink.marker && self.straight) {
+                        next.force = 1.;
+                        ink.points.truncate(1);
+                        ink.points.push(next);
+                        return;
+                    }
+                    if !ink.marker {
+                        match self.nib {
+                            1 => next.force = 1.,
+                            2 => {
+                                let direction = (p - prev.pos()).normalized();
+                                let broad = 0.22 + 0.78 * direction.dot(vec2(0.707, -0.707)).abs();
+                                next.force = broad * pressure(c, self.pen.pressure);
+                                if n == 1 {
+                                    ink.points[0].force = next.force;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     if self.pen.smooth > 0 && n >= 2 && !ink.marker {
                         let a = ink.points[n - 2].pos();
                         let b = prev.pos();
@@ -272,7 +311,7 @@ impl App {
                 }
             }
             Some(Gesture::Partial(_, last, strokes, changed)) => {
-                *changed |= geometry::erase(strokes, *last, p, 9. / f.scale);
+                *changed |= geometry::erase_layer(strokes, *last, p, radius, layer);
                 *last = p;
             }
             Some(Gesture::Scale(_, start, scale)) => {
@@ -288,7 +327,7 @@ impl App {
             }
             Some(Gesture::Erase(_, last, hidden)) => {
                 for (i, s) in self.lib.page().strokes.iter().enumerate() {
-                    if !hidden.contains(&i) && s.intersects(*last, p, 9. / f.scale) {
+                    if s.layer == layer && !hidden.contains(&i) && s.intersects(*last, p, radius) {
                         hidden.insert(i);
                     }
                 }
@@ -323,6 +362,10 @@ impl App {
         };
     }
     fn finish_pan(&mut self) {
+        if self.voice.is_some() {
+            self.turn = 0;
+            return;
+        }
         let i = self.lib.book().index;
         match std::mem::take(&mut self.turn) {
             1 if i + 1 < self.lib.book().pages.len() => self.go(i + 1),
@@ -369,11 +412,14 @@ impl App {
             Gesture::Pan(..) => self.finish_pan(),
             Gesture::Draw(_, mut ink) => {
                 let paper = self.lib.page().paper;
-                if self.shapes {
+                if self.shapes && ink.layer != TAPE {
                     geometry::recognize(&mut ink, paper.dims());
                 }
                 let last = self.lib.book().index + 1 == self.lib.book().pages.len();
-                let at_end = last && ink.points.iter().any(|p| p.y >= paper.area().bottom() - 5.);
+                let at_end = last
+                    && paper.size < 4
+                    && ink.layer != TAPE
+                    && ink.points.iter().any(|p| p.y >= paper.area().bottom() - 5.);
                 self.change();
                 self.lib.edit_page().strokes.push(Arc::new(ink));
                 if at_end {
@@ -415,7 +461,7 @@ impl App {
                     .page()
                     .strokes
                     .iter()
-                    .rposition(|s| s.intersects(p, p, radius))
+                    .rposition(|s| s.layer == self.lib.page().active && s.intersects(p, p, radius))
                     .into_iter()
                     .collect();
             }
@@ -427,6 +473,9 @@ impl App {
                     .iter()
                     .enumerate()
                     .filter_map(|(i, s)| {
+                        if s.layer != self.lib.page().active {
+                            return None;
+                        }
                         let n = s.points.iter().filter(|p| inside(p.pos(), &path)).count();
                         (n * 2 >= s.points.len()).then_some(i)
                     })
@@ -436,7 +485,7 @@ impl App {
                 self.change();
                 let page = self.lib.edit_page();
                 for &i in &self.selected {
-                    for p in &mut Arc::make_mut(&mut page.strokes[i]).points {
+                    for p in &mut Ink::edit(&mut page.strokes[i]).points {
                         p.x += delta.x;
                         p.y += delta.y;
                     }

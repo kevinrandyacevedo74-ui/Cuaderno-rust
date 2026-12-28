@@ -7,6 +7,7 @@ mod geometry;
 mod input;
 mod model;
 mod pdf;
+mod sheet;
 mod store;
 mod ui;
 
@@ -41,6 +42,8 @@ enum Screen {
     MoveBook,
     Colors,
     Erasers,
+    Studio,
+    Search,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +52,7 @@ enum Control {
     Channel(usize),
     Margin(usize),
     Spacing,
+    Radius,
 }
 impl Control {
     fn range(self, marker: bool) -> (f32, f32) {
@@ -58,6 +62,7 @@ impl Control {
             Self::Channel(_) => (0., 255.),
             Self::Margin(_) => (0., 40.),
             Self::Spacing => (3., 18.),
+            Self::Radius => (3., 32.),
         }
     }
 }
@@ -114,6 +119,23 @@ enum Act {
     Redo,
     Fit,
     Retry,
+    Dismiss,
+    Voice,
+    RemoveVoice,
+    Studio,
+    Search,
+    Star(usize),
+    Mark,
+    Focus,
+    Layer(u8),
+    Visibility(u8),
+    Grow,
+    SavePreset,
+    UsePreset(usize),
+    ForgetPreset(usize),
+    Nib(u8),
+    Straight,
+    Recolor(usize),
     CopySelection,
     DeleteSelection,
     ClearSelection,
@@ -153,6 +175,15 @@ impl Default for Pen {
 #[derive(Default)]
 struct App {
     pen: Pen,
+    dir: std::path::PathBuf,
+    previews: std::collections::HashMap<sheet::Source, egui::TextureHandle>,
+    source_texture: Option<(sheet::Source, egui::TextureHandle)>,
+    notice: Option<String>,
+    focus: bool,
+    voice: Option<bool>,
+    toggle_voice: bool,
+    straight: bool,
+    nib: u8,
     near: Option<std::time::Instant>,
     no_paper: bool,
     export: Option<pdf::Document>,
@@ -215,10 +246,18 @@ impl App {
     }
     fn reset_view(&mut self) {
         self.view = View::default();
+        self.source_texture = None;
         self.cache = ui::InkCache::default();
         self.selected.clear();
     }
     fn show(&mut self, screen: Screen) {
+        if screen != Screen::Pages {
+            self.previews.clear();
+        }
+        if screen == Screen::Library {
+            self.source_texture = None;
+            self.cache = Default::default();
+        }
         self.screen = screen;
         self.scroll = 0.;
         self.max_scroll = 0.;
@@ -230,6 +269,10 @@ impl App {
     }
     fn open(&mut self, i: usize) {
         self.lib.current = i;
+        self.lib.recent.retain(|&n| n != i);
+        self.lib.recent.insert(0, i);
+        self.lib.recent.truncate(6);
+        self.focus = false;
         self.folder = self.lib.book().folder;
         self.undo.clear();
         self.redo.clear();
@@ -248,15 +291,20 @@ impl App {
     }
     fn back(&mut self) -> bool {
         self.cancel();
+        if self.voice.is_some() {
+            self.toggle_voice = true;
+            return true;
+        }
         match self.screen {
             Screen::Library if self.folder > 0 => {
                 self.folder = self.lib.folders[self.folder - 1].parent;
                 self.show(Screen::Library);
             }
             Screen::Library => return false,
-            Screen::MoveBook | Screen::FolderName => self.show(Screen::Library),
+            Screen::MoveBook | Screen::FolderName | Screen::Search => self.show(Screen::Library),
             Screen::Colors => self.show(Screen::Style),
             Screen::Editor if !self.selected.is_empty() => self.selected.clear(),
+            Screen::Editor if self.focus => self.focus = false,
             Screen::Editor => self.apply(Act::Home),
             Screen::New => self.show(Screen::Library),
             Screen::Transfer | Screen::Delete => self.show(Screen::Pages),
@@ -264,9 +312,152 @@ impl App {
         }
         true
     }
+    fn radius(&self) -> f32 {
+        if self.lib.radius == 0 {
+            9.
+        } else {
+            self.lib.radius as f32
+        }
+    }
+    fn preset(&self) -> Preset {
+        let k = self.style_index();
+        Preset {
+            marker: k == 1,
+            width: self.widths[k],
+            color: self.colors[k],
+            nib: self.nib,
+            smooth: self.pen.smooth,
+            pressure: self.pen.pressure,
+        }
+    }
     fn apply(&mut self, act: Act) {
         use Act::*;
+        if self.voice.is_some()
+            && !matches!(
+                act,
+                Voice
+                    | Dismiss
+                    | Fit
+                    | Tool(_)
+                    | Shapes
+                    | PenOnly
+                    | Focus
+                    | ClearSelection
+                    | Retry
+                    | Recolor(_)
+                    | DeleteSelection
+                    | Copy
+                    | CopySelection
+                    | Paste
+            )
+        {
+            self.notice = Some("Detén el audio para continuar".into());
+            return;
+        }
+        if self.voice.is_some() && matches!(act,Tool(t) if t==self.tool) {
+            return;
+        }
         match act {
+            Studio => self.show(Screen::Studio),
+            Focus => {
+                self.focus = !self.focus;
+                self.editor();
+            }
+            Search => {
+                self.title.clear();
+                self.keyboard = true;
+                self.uppercase = false;
+                self.show(Screen::Search);
+            }
+            Star(i) => {
+                self.lib.books[i].starred = !self.lib.books[i].starred;
+                self.dirty();
+            }
+            Mark => {
+                self.change();
+                let p = self.lib.edit_page();
+                p.marked = !p.marked;
+            }
+            Grow => {
+                if self.lib.page().source.is_none() && self.lib.page().paper.size < 7 {
+                    self.change();
+                    let p = self.lib.edit_page();
+                    p.paper.size = if p.paper.size <= 3 {
+                        4
+                    } else {
+                        p.paper.size + 1
+                    };
+                    self.reset_view();
+                }
+                self.editor();
+            }
+            Layer(n) => {
+                self.change();
+                let page = self.lib.edit_page();
+                page.active = n;
+                page.hidden &= !(1 << n);
+                self.selected.clear();
+                self.shapes = false;
+                self.tool = self::Tool::Pen;
+                self.editor();
+            }
+            Visibility(n) => {
+                self.change();
+                let page = self.lib.edit_page();
+                page.hidden ^= 1 << n;
+                if !page.visible(page.active) {
+                    page.active = if n == 0 { 1 } else { 0 };
+                    page.hidden &= !(1 << page.active);
+                }
+                self.selected.clear();
+            }
+            SavePreset => {
+                let preset = self.preset();
+                self.lib.presets.retain(|&v| v != preset);
+                self.lib.presets.insert(0, preset);
+                self.lib.presets.truncate(6);
+                self.dirty();
+                self.editor();
+            }
+            ForgetPreset(i) => {
+                self.lib.presets.remove(i);
+                self.dirty();
+            }
+            UsePreset(i) => {
+                let v = self.lib.presets[i];
+                let k = v.marker as usize;
+                self.tool = if v.marker {
+                    self::Tool::Marker
+                } else {
+                    self::Tool::Pen
+                };
+                self.shapes = false;
+                self.selected.clear();
+                self.colors[k] = v.color;
+                self.widths[k] = v.width;
+                if !v.marker {
+                    self.nib = v.nib;
+                    self.pen = Pen {
+                        smooth: v.smooth,
+                        pressure: v.pressure,
+                    };
+                }
+                if self.lib.page().active == TAPE {
+                    self.lib.edit_page().active = 0;
+                    self.lib.edit_page().hidden &= !1;
+                    self.dirty();
+                }
+                self.editor();
+            }
+            Nib(i) => self.nib = i,
+            Straight => self.straight = !self.straight,
+            Recolor(color) => {
+                self.change();
+                let page = self.lib.edit_page();
+                for &i in &self.selected {
+                    Ink::edit(&mut page.strokes[i]).color = color;
+                }
+            }
             Home => {
                 self.folder = self.lib.book().folder;
                 self.show(Screen::Library)
@@ -278,7 +469,10 @@ impl App {
                 self.show(Screen::FolderName);
             }
             Folder(i) => {
-                if self.screen == Screen::MoveBook {
+                if self.screen == Screen::Search {
+                    self.folder = i;
+                    self.show(Screen::Library);
+                } else if self.screen == Screen::MoveBook {
                     self.destination = i;
                 } else {
                     self.folder = i;
@@ -339,6 +533,15 @@ impl App {
             Close => {
                 self.back();
             }
+            Voice => {
+                self.toggle_voice = true;
+                self.editor();
+            }
+            RemoveVoice => {
+                self.change();
+                self.lib.edit_page().audio = None;
+            }
+            Dismiss => self.notice = None,
             Retry => {
                 self.recovered = false;
                 self.dirty()
@@ -372,6 +575,7 @@ impl App {
             Rename => {
                 self.keyboard = true;
                 self.title = self.lib.book().name.clone();
+                self.cover = self.lib.book().cover;
                 self.uppercase = false;
                 self.show(Screen::Rename);
             }
@@ -423,6 +627,7 @@ impl App {
                         if !title.is_empty() {
                             self.change();
                             self.lib.edit_book().name = title;
+                            self.lib.edit_book().cover = self.cover;
                         }
                         self.editor();
                     }
@@ -436,7 +641,7 @@ impl App {
                             let k = (to.x / from.x).min(to.y / from.y);
                             let offset = (to - from * k) * 0.5;
                             for ink in &mut page.strokes {
-                                let s = Arc::make_mut(ink);
+                                let s = Ink::edit(ink);
                                 s.width *= k;
                                 for p in &mut s.points {
                                     p.x = p.x * k + offset.x;
@@ -469,6 +674,7 @@ impl App {
                 if !self.exporting {
                     self.result = None;
                     self.export = Some(pdf::Document::new(self.lib.book(), all, !self.no_paper));
+                    self.export.as_mut().unwrap().dir.clone_from(&self.dir);
                     self.exporting = true;
                     self.scroll = 0.;
                 }
@@ -557,6 +763,12 @@ impl App {
                 };
                 if let Some(mut last) = from.pop() {
                     last.pen_only = self.lib.pen_only;
+                    last.presets.clone_from(&self.lib.presets);
+                    last.recent.clone_from(&self.lib.recent);
+                    last.radius = self.lib.radius;
+                    for (old, now) in last.books.iter_mut().zip(&self.lib.books) {
+                        old.starred = now.starred;
+                    }
                     last.swatches.clone_from(&self.lib.swatches);
                     to.push(std::mem::replace(&mut self.lib, last));
                     self.reset_view();
@@ -598,15 +810,13 @@ impl App {
         let limit = (size - r.size() * scale).max(Vec2::ZERO);
         let start = (r.min.to_vec2() + Vec2::splat(3.)).clamp(Vec2::ZERO, limit);
         self.change();
+        let layer = self.lib.page().active;
         let list = &mut self.lib.edit_page().strokes;
         let index = list.len();
         for s in strokes {
-            list.push(Arc::new(geometry::transform(
-                s,
-                r.min,
-                scale,
-                start - r.min.to_vec2(),
-            )));
+            let mut part = geometry::transform(s, r.min, scale, start - r.min.to_vec2());
+            part.layer = layer;
+            list.push(Arc::new(part));
         }
         self.selected = (index..list.len()).collect();
     }
@@ -618,6 +828,10 @@ impl App {
             Control::Width => self.widths[k] = (val * 100.).round() / 100.,
             Control::Channel(i) => self.rgb[i] = val.round() as u8,
             Control::Margin(i) => self.paper.margins[i] = val.round() as u8,
+            Control::Radius => {
+                self.lib.radius = val.round() as u8;
+                self.dirty();
+            }
             Control::Spacing => self.paper.spacing = val.round() as u8,
         }
     }

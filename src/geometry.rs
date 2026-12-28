@@ -55,6 +55,9 @@ fn interpolate(p: Point, q: Point, t: f32) -> Point {
     }
 }
 fn split(s: &Ink, a: Pos2, b: Pos2, r: f32) -> Option<Vec<Arc<Ink>>> {
+    if !s.bounds().intersects(Rect::from_two_pos(a, b).expand(r)) {
+        return None;
+    }
     let radius = |p: &Point| r + s.width * 0.5 * if s.marker { 1. } else { p.force };
     if s.points.len() == 1 {
         let p = &s.points[0];
@@ -71,6 +74,8 @@ fn split(s: &Ink, a: Pos2, b: Pos2, r: f32) -> Option<Vec<Arc<Ink>>> {
                 color: s.color,
                 width: s.width,
                 marker: s.marker,
+                layer: s.layer,
+                bounds: Default::default(),
             }));
         }
     };
@@ -105,10 +110,16 @@ fn split(s: &Ink, a: Pos2, b: Pos2, r: f32) -> Option<Vec<Arc<Ink>>> {
     }
     Some(fragments)
 }
+#[cfg(test)]
 pub fn erase(strokes: &mut Vec<Arc<Ink>>, a: Pos2, b: Pos2, r: f32) -> bool {
+    erase_layer(strokes, a, b, r, 0)
+}
+pub fn erase_layer(strokes: &mut Vec<Arc<Ink>>, a: Pos2, b: Pos2, r: f32, layer: u8) -> bool {
     let mut changed = false;
     for i in (0..strokes.len()).rev() {
-        if let Some(parts) = split(&strokes[i], a, b, r) {
+        if strokes[i].layer == layer
+            && let Some(parts) = split(&strokes[i], a, b, r)
+        {
             strokes.splice(i..=i, parts);
             changed = true;
         }
@@ -245,6 +256,7 @@ pub fn recognize(ink: &mut Ink, size: Vec2) -> bool {
 
 pub fn transform(ink: &Ink, origin: Pos2, scale: f32, delta: Vec2) -> Ink {
     let mut copy = ink.clone();
+    copy.bounds.take();
     copy.width *= scale;
     for p in &mut copy.points {
         let q = origin + (p.pos() - origin) * scale + delta;
