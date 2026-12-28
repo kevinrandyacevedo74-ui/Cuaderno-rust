@@ -1,7 +1,7 @@
 name: Pruebas de Cuaderno
 on:
   push:
-    branches: [version-0.3.0]
+    branches: [main, version-0.3.0]
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,9 +13,8 @@ jobs:
       - run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt --target aarch64-linux-android
       - name: Revisar formato del código Rust
         run: |
-          cargo +1.91.1 fmt
-          rustfmt +1.91.1 --edition 2024 android/package.rs
-          git diff --no-color --unified=0 -- src android/package.rs
+          cargo +1.91.1 fmt --check
+          rustfmt +1.91.1 --check --edition 2024 android/package.rs
       - run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1-mesa-dri libgles2
       - run: EGL_PLATFORM=surfaceless cargo +1.91.1 test --locked --lib -- --include-ignored
       - name: Compilar las tres arquitecturas Android

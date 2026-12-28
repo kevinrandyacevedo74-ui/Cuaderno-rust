@@ -90,7 +90,7 @@ fn main() {
     ]));
     if unsigned {
         let output = "target/Cuaderno-0.3.0-unsigned.apk";
-        fs::copy("target/apk/aligned.apk",output).unwrap();
+        fs::copy("target/apk/aligned.apk", output).unwrap();
         run(Command::new(tools.join("zipalign")).args(["-c", "-P", "16", "4", output]));
         return;
     }

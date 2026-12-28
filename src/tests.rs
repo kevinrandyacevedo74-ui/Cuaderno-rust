@@ -142,7 +142,7 @@ fn all_paper_combinations_keep_ink() {
                     size,
                     pattern,
                     wide,
-                        ..Default::default()
+                    ..Default::default()
                 };
                 a.apply(Act::Create);
                 let r = Rect::from_min_size(Pos2::ZERO, a.paper.dims());
@@ -318,7 +318,7 @@ fn capture() {
                 pattern: i,
                 size: 0,
                 wide: false,
-                        ..Default::default()
+                ..Default::default()
             },
             i,
         );
@@ -340,6 +340,28 @@ fn capture() {
     snapshot(&mut a, "pluma", 720, 1360);
     a.apply(Act::Export);
     snapshot(&mut a, "exportar", 720, 1360);
+    a.apply(Act::Home);
+    for name in ["Universidad", "Personal"] {
+        a.apply(Act::NewFolder);
+        a.title = name.into();
+        a.apply(Act::Create);
+        a.apply(Act::Folder(0));
+    }
+    snapshot(&mut a, "carpetas", 720, 1360);
+    a.open(2);
+    a.apply(Act::Style);
+    a.apply(Act::Colors);
+    a.rgb = [27, 130, 169];
+    snapshot(&mut a, "colores", 720, 1360);
+    a.apply(Act::Close);
+    a.apply(Act::Close);
+    a.apply(Act::Tool(Tool::Eraser));
+    a.apply(Act::Tool(Tool::Eraser));
+    snapshot(&mut a, "goma", 720, 1360);
+    a.apply(Act::Close);
+    a.apply(Act::Tool(Tool::Lasso));
+    a.selected = vec![0, 1, 2, 3];
+    snapshot(&mut a, "seleccion", 720, 1360);
     painter.destroy();
     api.make_current(display, None, None, None).unwrap();
     api.destroy_context(display, glctx).unwrap();
@@ -620,7 +642,7 @@ fn export_all_papers_with_cross_references() {
                     size,
                     pattern,
                     wide,
-                        ..Default::default()
+                    ..Default::default()
                 });
                 if size == 0 && !wide {
                     trigonometry(Arc::make_mut(&mut page));

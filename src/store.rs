@@ -16,9 +16,13 @@ fn read(path: &Path) -> io::Result<Library> {
     input.read_exact(&mut header)?;
     let options = bincode::options().with_limit(512 << 20);
     let lib: Library = match &header {
-        b"CUADERNO\x01" => options.deserialize_from::<_, legacy::Archive>(&mut input)
-            .map_err(io::Error::other)?.upgrade(),
-        MAGIC => options.deserialize_from(&mut input).map_err(io::Error::other)?,
+        b"CUADERNO\x01" => options
+            .deserialize_from::<_, legacy::Archive>(&mut input)
+            .map_err(io::Error::other)?
+            .upgrade(),
+        MAGIC => options
+            .deserialize_from(&mut input)
+            .map_err(io::Error::other)?,
         _ => return Err(io::ErrorKind::InvalidData.into()),
     };
     if !lib.valid() {
@@ -166,7 +170,7 @@ mod legacy {
     }
     #[derive(Deserialize)]
     struct OldPage {
-        paper: (usize,usize,bool),
+        paper: (usize, usize, bool),
         strokes: Vec<Arc<Ink>>,
     }
 
@@ -175,16 +179,31 @@ mod legacy {
             Library {
                 current: self.current,
                 pen_only: self.pen_only,
-                books: self.books.into_iter().map(|b| Book {
-                    name:b.name, index:b.index, cover:b.cover, folder:0,
-                    pages:b.pages.into_iter().map(|p| Arc::new(Page {
-                        paper: Paper {
-                            size:p.paper.0, pattern:p.paper.1, wide:p.paper.2,
-                            ..Default::default()
-                        },
-                        strokes:p.strokes,
-                    })).collect(),
-                }).collect(),
+                books: self
+                    .books
+                    .into_iter()
+                    .map(|b| Book {
+                        name: b.name,
+                        index: b.index,
+                        cover: b.cover,
+                        folder: 0,
+                        pages: b
+                            .pages
+                            .into_iter()
+                            .map(|p| {
+                                Arc::new(Page {
+                                    paper: Paper {
+                                        size: p.paper.0,
+                                        pattern: p.paper.1,
+                                        wide: p.paper.2,
+                                        ..Default::default()
+                                    },
+                                    strokes: p.strokes,
+                                })
+                            })
+                            .collect(),
+                    })
+                    .collect(),
                 ..Default::default()
             }
         }

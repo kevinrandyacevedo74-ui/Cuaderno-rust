@@ -282,7 +282,8 @@ fn android_main(app: AndroidApp) {
                                 }
                                 InputEvent::KeyEvent(k)
                                     if k.key_code() == Keycode::Back
-                                        && (state.screen != Screen::Library || state.folder!=0) =>
+                                        && (state.screen != Screen::Library
+                                            || state.folder != 0) =>
                                 {
                                     if k.action() == KeyAction::Up {
                                         state.back();

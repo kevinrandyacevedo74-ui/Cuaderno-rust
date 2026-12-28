@@ -13,13 +13,15 @@ pub struct Paper {
 }
 impl Paper {
     pub fn step(self) -> usize {
-        match (self.spacing,self.pattern) {
-            (0,1)=>8, (0,_)=>5, (n,_)=>n as usize
+        match (self.spacing, self.pattern) {
+            (0, 1) => 8,
+            (0, _) => 5,
+            (n, _) => n as usize,
         }
     }
     pub fn area(self) -> egui::Rect {
-        let [l,t,r,b]=self.margins.map(f32::from);
-        egui::Rect::from_min_max(pos2(l,t),(self.dims()-vec2(r,b)).to_pos2())
+        let [l, t, r, b] = self.margins.map(f32::from);
+        egui::Rect::from_min_max(pos2(l, t), (self.dims() - vec2(r, b)).to_pos2())
     }
     pub fn dims(self) -> Vec2 {
         let (w, h) = [(210., 297.), (148., 210.), (215.9, 279.4)][self.size];
@@ -113,7 +115,7 @@ pub struct Folder {
 }
 pub const RGB: usize = 1 << 24;
 fn valid_color(id: usize) -> bool {
-    id < 12 || (RGB..2*RGB).contains(&id)
+    id < 12 || (RGB..2 * RGB).contains(&id)
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -151,15 +153,20 @@ impl Library {
         });
     }
     pub fn valid(&self) -> bool {
-        self.folders.iter().enumerate().all(|(i,f)| f.parent<=i && !f.name.trim().is_empty())
-            && self.swatches.len()<=6 && self.swatches.iter().all(|&id| valid_color(id))
+        self.folders
+            .iter()
+            .enumerate()
+            .all(|(i, f)| f.parent <= i && !f.name.trim().is_empty())
+            && self.swatches.len() <= 6
+            && self.swatches.iter().all(|&id| valid_color(id))
             && (self.books.is_empty() || self.current < self.books.len())
             && self.books.iter().all(|b| {
-                b.folder <= self.folders.len() && b.cover < 6
+                b.folder <= self.folders.len()
+                    && b.cover < 6
                     && b.index < b.pages.len()
                     && b.pages.iter().all(|p| {
-                        p.paper.margins.iter().all(|&m|m<=40)
-                            && (p.paper.spacing==0 || (3..=18).contains(&p.paper.spacing))
+                        p.paper.margins.iter().all(|&m| m <= 40)
+                            && (p.paper.spacing == 0 || (3..=18).contains(&p.paper.spacing))
                             && p.paper.size < 3
                             && p.paper.pattern < 4
                             && p.strokes.iter().all(|s| {
